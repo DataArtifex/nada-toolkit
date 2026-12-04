@@ -35,6 +35,10 @@ SAMPLE_AFG_XML = """<?xml version="1.0" encoding="UTF-8"?>
     <var ID="V6" name="v6" files="F1"><labl>Var 6</labl><varFormat type="numeric"/></var>
     <var ID="V7" name="v7" files="F1"><labl>Var 7</labl><varFormat type="numeric"/></var>
     <var ID="V8" name="v8" files="F1"><labl>Var 8</labl><varFormat type="numeric"/></var>
+    <var ID="V9" name="v9" files="F1"><labl>Var 9</labl><varFormat type="numeric"/></var>
+    <var ID="V10" name="v10" files="F1"><labl>Var 10</labl><varFormat type="numeric"/></var>
+    <var ID="V11" name="v11" files="F1"><labl>Var 11</labl><varFormat type="numeric"/></var>
+    <var ID="V12" name="v12" files="F1"><labl>Var 12</labl><varFormat type="numeric"/></var>
   </dataDscr>
 </codeBook>
 """
