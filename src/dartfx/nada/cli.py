@@ -93,6 +93,7 @@ class OutputFormat(StrEnum):
     CSV = "csv"
     MARKDOWN = "markdown"
     MD = "md"
+    CDIF = "cdif"
 
 
 def get_server(hostname: str | None = None, api_key: str | None = None) -> NadaServer:
@@ -619,6 +620,14 @@ def search(
         console.print_json(data=results)
         return
 
+    if format == OutputFormat.CDIF:
+        from dartfx.nada.cdif import NadaCdifGenerator
+
+        gen = NadaCdifGenerator(server=server)
+        models = gen.build_from_search_results(results)
+        typer.echo(gen.to_jsonld(models))
+        return
+
     rows = []
     total = 0
     if isinstance(results, dict) and "result" in results:
@@ -677,15 +686,33 @@ def survey(
         ),
     ] = "microdata.worldbank.org",
     export: Annotated[
-        Literal["ddi", "json", "resources", "croissant", "schema"] | None,
-        typer.Option("--export", "-e", help="Export format (ddi, json, resources, croissant, schema)"),
+        Literal[
+            "ddi",
+            "json",
+            "resources",
+            "croissant",
+            "croissant-ddi",
+            "schema",
+            "cdif",
+            "dcat",
+            "ddi-cdi",
+            "markdown",
+        ]
+        | None,
+        typer.Option(
+            "--export",
+            "-e",
+            help=(
+                "Export format (ddi, json, resources, croissant, croissant-ddi, schema, cdif, dcat, ddi-cdi, markdown)"
+            ),
+        ),
     ] = None,
     api_key: Annotated[
         str | None,
         typer.Option("--api-key", "-k", envvar=["DARTFX_NADA_API_KEY", "NADA_API_KEY"], help="API Key"),
     ] = None,
 ) -> None:
-    """Get metadata or download an export format (ddi, json, resources, croissant, schema) for a survey."""
+    """Get metadata or download an export format for a survey."""
     server = get_server(hostname, api_key)
 
     with console.status(f"[bold green]Fetching survey '{identifier}' from {hostname}..."):
@@ -702,9 +729,24 @@ def survey(
             elif export == "croissant":
                 result = server.get_study_croissant(identifier)
                 console.print_json(data=result)
+            elif export == "croissant-ddi":
+                study = server.study(identifier)
+                console.print_json(data=study.get_croissant(source="ddi"))
             elif export == "schema":
                 result = server.get_study_schema(identifier)
                 console.print_json(data=result)
+            elif export == "cdif":
+                study = server.study(identifier)
+                typer.echo(study.get_cdif(profile="all", format="json-ld"))
+            elif export == "dcat":
+                study = server.study(identifier)
+                typer.echo(study.get_dcat_graph(profile="us").serialize(format="json-ld", indent=2))
+            elif export == "ddi-cdi":
+                study = server.study(identifier)
+                typer.echo(study.get_ddi_cdif_graph().serialize(format="json-ld", indent=2))
+            elif export == "markdown":
+                study = server.study(identifier)
+                typer.echo(study.get_markdown())
             else:
                 result = server.get_study(identifier)
                 console.print_json(data=result)

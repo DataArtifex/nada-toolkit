@@ -1,0 +1,10 @@
+library(httr)
+library(jsonlite)
+
+base_url <- "{{ base_url }}"
+idno <- "{{ idno }}"
+
+res <- GET(paste0(base_url, "/index.php/api/catalog/", URLencode(idno, reserved = TRUE)))
+stop_for_status(res)
+study <- fromJSON(content(res, "text", encoding = "UTF-8"))
+str(study)

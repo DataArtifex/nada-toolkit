@@ -124,8 +124,8 @@ The project follows strict type hinting and is continuously validated using `ruf
 ## External Dependencies
 
 - `requests`: Base HTTP library.
-- `requests-cache`: Transparent caching for HTTP requests.
+- `requests-cache`: Transparent caching for HTTP requests (with `use_global_cache=True` option for shared proxy deployments).
 - `pydantic`: Data validation and settings management.
 - `typer` & `rich`: Command-line interface and terminal reports.
 - `python-dotenv`: Environment configuration loading.
-- `polars`: Preferred for tabular data processing.
+- `dartfx-ddi`, `dartfx-dcat`, `dartfx-cdif`, `dartfx-croissant`, `jinja2`: Standardized FAIR metadata generation (`NadaStudy`, `NadaDcatGenerator`, `NadaCdifGenerator`) using DDI-Codebook as core metadata enriched with NADA study JSON, external resources, and `ServerInstallation` registry metadata (with NADA JSON fallback for non-DDI resources).

@@ -4,6 +4,8 @@
 from dotenv import find_dotenv, load_dotenv
 
 from .__about__ import __version__
+from .cdif import NadaCdifGenerator
+from .dcat import NadaDcatGenerator
 from .harvester import (
     ServerHarvester,
     abbreviate_error,
@@ -40,9 +42,11 @@ from .nada import (
     ServerInstallation,
     fetch_nada_installations,
     get_iso2_code,
+    get_known_servers,
     load_bundled_servers_yaml,
     matches_country,
 )
+from .study import NadaDataset, NadaStudy
 
 # Auto-load environment variables from .env file
 load_dotenv(find_dotenv(usecwd=True))
@@ -56,7 +60,11 @@ __all__ = [
     "ISO2_TO_COUNTRY",
     "NADA_DIRECTORY_URLS",
     "NadaApiError",
+    "NadaCdifGenerator",
+    "NadaDataset",
+    "NadaDcatGenerator",
     "NadaServer",
+    "NadaStudy",
     "SearchParameters",
     "ServerInstallation",
     "ServerHarvester",
@@ -76,6 +84,7 @@ __all__ = [
     "format_version",
     "generate_servers_markdown",
     "get_iso2_code",
+    "get_known_servers",
     "get_server_dir_name",
     "load_bundled_servers_yaml",
     "matches_country",

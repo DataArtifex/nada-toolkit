@@ -697,6 +697,33 @@ def load_bundled_servers_yaml() -> list[dict[str, Any]]:
     return []
 
 
+def get_known_servers() -> dict[str, ServerInstallation]:
+    """Return a deduplicated mapping of known NADA server hostnames to ``ServerInstallation``.
+
+    When a hostname appears multiple times in ``servers.yaml`` (e.g. multilingual endpoints),
+    prefers the primary/English entry (e.g. ``/en`` or shorter canonical path).
+    """
+    raw_list = load_bundled_servers_yaml() or list(DEFAULT_NADA_INSTALLATIONS)
+    servers: dict[str, ServerInstallation] = {}
+    for item in raw_list:
+        if not isinstance(item, dict):
+            continue
+        inst = ServerInstallation.model_validate(item)
+        host = inst.clean_hostname.lower()
+        if not host:
+            continue
+        if host not in servers:
+            servers[host] = inst
+        else:
+            existing_url = (servers[host].url or "").lower()
+            new_url = (inst.url or "").lower()
+            if ("/en" in new_url and "/en" not in existing_url) or (
+                len(new_url) < len(existing_url) and "/en" not in existing_url
+            ):
+                servers[host] = inst
+    return servers
+
+
 def fetch_nada_installations(
     target_server: str | None = None,
     country: str | None = None,
@@ -946,7 +973,7 @@ class NadaServer(BaseModel):
     api_base_path: str = "index.php/api"
     on_api_error: Literal["raise", "none"] = "raise"
     on_api_success_return: Literal["json", "text", "response"] = "json"
-    session: requests_cache.CachedSession = Field(
+    session: requests.Session | requests_cache.CachedSession = Field(
         default_factory=lambda: requests_cache.CachedSession(backend="memory", cache_name="nada")
     )
     user_agent: str = Field(
@@ -961,10 +988,11 @@ class NadaServer(BaseModel):
         api_key: str | None = None,
         on_api_error: Literal["raise", "none"] = "raise",
         on_api_success_return: Literal["json", "text", "response"] = "json",
-        session: requests_cache.CachedSession | None = None,
+        session: requests.Session | requests_cache.CachedSession | None = None,
         lookup_installation: bool = True,
         version: int | None = None,
         directory: str | None = None,
+        use_global_cache: bool = False,
         **kwargs: Any,
     ) -> None:
         if server is None:
@@ -994,7 +1022,10 @@ class NadaServer(BaseModel):
             raise TypeError("server must be either a hostname or a ServerInstallation")
 
         if session is None:
-            session = requests_cache.CachedSession(backend="memory", cache_name="nada")
+            if use_global_cache:
+                session = requests.Session()
+            else:
+                session = requests_cache.CachedSession(backend="memory", cache_name="nada")
 
         if "user_agent" not in kwargs:
             env_ua = os.environ.get("NADA_USER_AGENT") or os.environ.get("DARTFX_NADA_USER_AGENT")
@@ -1308,6 +1339,18 @@ class NadaServer(BaseModel):
         """Get a single variable's metadata."""
         params = {"id_format": id_format} if id_format else None
         return self.get_request(f"catalog/{idno}/variables/{var_id}", params=params)
+
+    def get_study_url(self, idno: str, numeric_id: int | str | None = None) -> str:
+        """Build the canonical study landing page URL preserving any server subpath."""
+        if numeric_id is not None and str(numeric_id).strip():
+            return f"{self.url}/index.php/catalog/{urllib.parse.quote(str(numeric_id).strip())}"
+        return f"{self.url}/index.php/catalog/study/{urllib.parse.quote(idno.strip(), safe='')}"
+
+    def study(self, idno: str, numeric_id: int | str | None = None) -> Any:
+        """Create a ``NadaStudy`` instance for the given study IDNO."""
+        from .study import NadaStudy
+
+        return NadaStudy(server=self, idno=idno, numeric_id=numeric_id)
 
     # Survey Aliases (preferred terminology)
     get_survey = get_study
