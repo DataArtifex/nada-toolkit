@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 - Updated `dartfx.nada.dcat` and `dartfx.nada.cdif` to import `DdiCodebookDcatConverter`, `codebook_to_dcat_graph`, and `DdiCodebookCdifConverter` from `dartfx.crosswalk.writers` (removing legacy direct cross-spec builder dependencies).
+- Updated `NadaStudy.get_croissant()` default `croissant_version` from `"1.0"` to `"1.1"` to match `dartfx-crosswalk`.
 
 ## [0.4.2] - 2026-10-26
 

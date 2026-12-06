@@ -610,7 +610,7 @@ class NadaStudy(BaseModel):
         max_codes: int = 100,
         files: list[str] | None = None,
         max_variables: int | None = None,
-        croissant_version: str = "1.0",
+        croissant_version: str = "1.1",
     ) -> dict[str, Any]:
         """Return MLCommons Croissant JSON-LD from DDI-Codebook (default) or NADA native endpoint."""
         self._ensure_exists()
