@@ -29,7 +29,7 @@ from dartfx.cdif.models.common import (
     Organization,
     Place,
 )
-from dartfx.crosswalk.writers._cdif_builder import DdiCodebookCdifConverter
+from dartfx.crosswalk.writers import DdiCodebookCdifConverter
 
 from .nada import NadaServer
 from .study import NadaStudy

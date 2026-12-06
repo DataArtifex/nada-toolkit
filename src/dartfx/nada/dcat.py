@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from rdflib import Graph
 
-from dartfx.crosswalk.writers._dcat_builder import DdiCodebookDcatConverter
+from dartfx.crosswalk.writers import DdiCodebookDcatConverter
 from dartfx.dcat import DcatProfile, resolve_dcat_profile
 
 from .nada import NadaServer
