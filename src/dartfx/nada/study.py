@@ -11,7 +11,22 @@ from jinja2 import Environment, FileSystemLoader
 from pydantic import BaseModel, ConfigDict, PrivateAttr
 from rdflib import Graph
 
-from dartfx.croissant import codebook_to_croissant, normalize_croissant
+from dartfx.croissant import normalize_croissant
+from dartfx.crosswalk import CrosswalkEngine, FairMetadataIR
+from dartfx.crosswalk.ir.models import (
+    AccessAndRightsFacet,
+    Agent,
+    AgentsFacet,
+    CodeCategory,
+    CodeList,
+    DescriptiveFacet,
+    DistributionFile,
+    DistributionsFacet,
+    IdentificationFacet,
+    ProvenanceFacet,
+    StructureFacet,
+    VariableField,
+)
 from dartfx.ddi.ddicodebook import (
     CodebookMetadata,
     ExternalResource,
@@ -497,6 +512,97 @@ class NadaStudy(BaseModel):
         gen = NadaDcatGenerator(server=self.server, studies=[self], profile=profile)
         return gen.get_graph()
 
+    def _build_croissant_ir(self, meta: CodebookMetadata) -> FairMetadataIR:
+        """Convert ``CodebookMetadata`` into ``FairMetadataIR`` for Croissant export."""
+        files = [
+            DistributionFile(
+                id=f.id,
+                name=f.name or f.id,
+                description=f.description,
+                download_url=f.download_url,
+                media_type=f.media_type,
+                row_count=f.case_count,
+                var_count=f.variable_count,
+            )
+            for f in meta.files
+        ]
+        codelists: dict[str, CodeList] = {}
+        variables: list[VariableField] = []
+        for v in meta.variables:
+            cl_id: str | None = None
+            if v.categories:
+                cl_id = f"cl_{v.id}"
+                codelists[cl_id] = CodeList(
+                    id=cl_id,
+                    name=v.label or v.name,
+                    categories=[
+                        CodeCategory(value=str(c.value), label=c.label, is_missing=bool(c.is_missing))
+                        for c in v.categories
+                    ],
+                )
+            dtype = (
+                v.data_type
+                if v.data_type in {"integer", "number", "float", "boolean", "date", "datetime"}
+                else "string"
+            )
+            variables.append(
+                VariableField(
+                    id=v.id,
+                    name=v.name,
+                    label=v.label,
+                    description=v.description,
+                    file_id=v.file_ids[0] if v.file_ids else (files[0].id if files else None),
+                    data_type=dtype,  # type: ignore[arg-type]
+                    codelist_id=cl_id,
+                    question_text=v.question_text,
+                )
+            )
+        publishers = [
+            Agent(name=p.name, agent_type="organization", role="publisher", url=p.uri or meta.catalog_url)
+            for p in (list(meta.distributors) + list(meta.producers))
+            if p.name
+        ]
+        if not publishers and meta.provider_org and meta.provider_org.name:
+            publishers.append(
+                Agent(
+                    name=meta.provider_org.name,
+                    agent_type="organization",
+                    role="publisher",
+                    url=meta.provider_org.uri or meta.catalog_url,
+                )
+            )
+        elif not publishers and meta.catalog_name:
+            publishers.append(Agent(name=meta.catalog_name, agent_type="organization", url=meta.catalog_url))
+
+        creators = [Agent(name=a.name, role="creator") for a in meta.authors if a.name]
+        return FairMetadataIR(
+            identification=IdentificationFacet(
+                id=meta.id or self.idno,
+                doi=meta.doi,
+                version=meta.version,
+                landing_page=meta.landing_page,
+            ),
+            descriptive=DescriptiveFacet(
+                title=meta.title or meta.id or self.idno,
+                abstract=meta.abstract,
+                keywords=[k.value for k in meta.keywords if k.value],
+                languages=[meta.language] if meta.language else [],
+            ),
+            agents=AgentsFacet(creators=creators, publishers=publishers),
+            access_and_rights=AccessAndRightsFacet(
+                license=meta.license_url or meta.license,
+                citation=meta.citation,
+            ),
+            distributions=DistributionsFacet(files=files),
+            structure=StructureFacet(variables=variables),
+            codelists=codelists,
+            provenance=ProvenanceFacet(
+                source_spec="ddi-c",
+                date_modified=meta.date_modified,
+                date_published=meta.date_published,
+            ),
+        )
+
     def get_croissant(
         self,
         source: Literal["ddi", "native", "auto"] = "ddi",
@@ -504,6 +610,7 @@ class NadaStudy(BaseModel):
         max_codes: int = 100,
         files: list[str] | None = None,
         max_variables: int | None = None,
+        croissant_version: str = "1.0",
     ) -> dict[str, Any]:
         """Return MLCommons Croissant JSON-LD from DDI-Codebook (default) or NADA native endpoint."""
         self._ensure_exists()
@@ -519,30 +626,36 @@ class NadaStudy(BaseModel):
 
         if mode == "auto":
             if self.has_variables:
-                meta = self.build_metadata()
-                cr = codebook_to_croissant(
-                    meta,
-                    include_codes=include_codes,
-                    max_codes=max_codes,
-                    files=files,
-                    max_variables=max_variables,
+                ir = self._build_croissant_ir(self.build_metadata())
+                engine = CrosswalkEngine(load_plugins=False)
+                return dict(
+                    engine.write(
+                        ir,
+                        f"croissant@{croissant_version}",
+                        include_codes=include_codes,
+                        max_codes=max_codes,
+                        files=files,
+                        max_variables=max_variables,
+                    )
                 )
-                return dict(cr.to_json())
             native = self.native_croissant
             if native:
                 return normalize_croissant(native, enrichment={"url": self.landing_page})
             raise ValueError(f"Study '{self.idno}' has neither tabular DDI variables nor native Croissant metadata.")
 
         # Default: source == "ddi"
-        meta = self.build_metadata()
-        cr = codebook_to_croissant(
-            meta,
-            include_codes=include_codes,
-            max_codes=max_codes,
-            files=files,
-            max_variables=max_variables,
+        ir = self._build_croissant_ir(self.build_metadata())
+        engine = CrosswalkEngine(load_plugins=False)
+        return dict(
+            engine.write(
+                ir,
+                f"croissant@{croissant_version}",
+                include_codes=include_codes,
+                max_codes=max_codes,
+                files=files,
+                max_variables=max_variables,
+            )
         )
-        return dict(cr.to_json())
 
     def get_fair_metadata(self) -> dict[str, list[dict[str, Any]]]:
         """Return normalized FAIR concept dictionary resolved from DDI-Codebook + NADA JSON."""

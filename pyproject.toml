@@ -21,6 +21,7 @@ classifiers = [
 dependencies = [
   "dartfx-cdif @ git+https://github.com/DataArtifex/cdif-toolkit.git",
   "dartfx-croissant @ git+https://github.com/DataArtifex/croissant-toolkit.git",
+  "dartfx-crosswalk @ git+https://github.com/DataArtifex/crosswalk-toolkit.git",
   "dartfx-dcat @ git+https://github.com/DataArtifex/dcat-toolkit.git",
   "dartfx-ddi @ git+https://github.com/DataArtifex/ddi-toolkit.git",
   "jinja2>=3.1.5",

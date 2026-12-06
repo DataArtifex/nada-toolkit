@@ -14,7 +14,6 @@ from dartfx.cdif import (
     CdifBaseModel,
     CdifDataDescriptionDataset,
     CdifDiscoveryDataset,
-    DdiCodebookCdifConverter,
     serialize_cdif,
     to_jsonld,
     to_rdf_graph,
@@ -30,6 +29,7 @@ from dartfx.cdif.models.common import (
     Organization,
     Place,
 )
+from dartfx.crosswalk.writers._cdif_builder import DdiCodebookCdifConverter
 
 from .nada import NadaServer
 from .study import NadaStudy
