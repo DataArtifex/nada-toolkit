@@ -2402,7 +2402,7 @@ fetch_active_surveys = fetch_active_studies
 def fetch_study_record(
     host: str,
     idno: str,
-    metadata_format: str = "ddi",
+    metadata_format: str = "json",
     verbose: bool = False,
     api_token: str | None = None,
     study_id: str | None = None,
@@ -2589,7 +2589,7 @@ class ServerHarvester:
         since_date: str | None = None,
         dry_run: bool = False,
         limit: int | None = None,
-        metadata_formats: str | list[str] = "ddi",
+        metadata_formats: str | list[str] = "json",
         verbose: bool = False,
         target_idno: str | None = None,
         refresh_catalog: bool = False,
@@ -2848,9 +2848,9 @@ def harvest(
         typer.Option(
             "--formats",
             "-f",
-            help="Metadata formats to harvest (comma-separated: ddi, json, resources, or all).",
+            help="Metadata formats to harvest (comma-separated: json, ddi, resources, or all).",
         ),
-    ] = "ddi",
+    ] = "json",
     resource_type: Annotated[
         str,
         typer.Option(

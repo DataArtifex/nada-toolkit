@@ -3,9 +3,9 @@ from dartfx.nada import NadaServer
 server = NadaServer("{{ host }}")
 study = server.study("{{ idno }}")
 
-# Study JSON metadata
-metadata = study.study_json
-print(metadata.get("title"))
+# NADA DDI/Metadata JSON (primary source of truth)
+metadata = study.ddi_json or study.study_json
+print(study.title)
 
 # DDI-Codebook XML (if microdata)
 {% if has_ddi %}

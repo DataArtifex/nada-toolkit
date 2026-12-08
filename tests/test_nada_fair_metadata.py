@@ -89,6 +89,7 @@ def _mock_study(idno: str = "AFG_2021_WBCS_v01_M", with_ddi: bool = True) -> Nad
         (AFG_XML_PATH.read_text(encoding="utf-8") if AFG_XML_PATH.exists() else SAMPLE_AFG_XML) if with_ddi else None
     )
     server.get_study = MagicMock(return_value=SAMPLE_STUDY_JSON if with_ddi else SAMPLE_DOC_STUDY_JSON)  # type: ignore[method-assign]
+    server.get_study_json = MagicMock(return_value=None)  # type: ignore[method-assign]
     server.get_study_ddi = MagicMock(return_value=xml_text)  # type: ignore[method-assign]
     server.get_study_resources = MagicMock(return_value=SAMPLE_RESOURCES_JSON if with_ddi else [])  # type: ignore[method-assign]
     server.get_study_croissant = MagicMock(  # type: ignore[method-assign]

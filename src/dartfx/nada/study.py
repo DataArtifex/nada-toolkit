@@ -1,4 +1,4 @@
-"""High-level NADA study model with DDI-Codebook core + NADA JSON enrichment & fallback."""
+"""High-level NADA study model with NADA DDI/Metadata JSON source of truth + XML fallback."""
 
 from __future__ import annotations
 
@@ -12,21 +12,8 @@ from pydantic import BaseModel, ConfigDict, PrivateAttr
 from rdflib import Graph
 
 from dartfx.croissant import normalize_croissant
-from dartfx.crosswalk import CrosswalkEngine, FairMetadataIR
-from dartfx.crosswalk.ir.models import (
-    AccessAndRightsFacet,
-    Agent,
-    AgentsFacet,
-    CodeCategory,
-    CodeList,
-    DescriptiveFacet,
-    DistributionFile,
-    DistributionsFacet,
-    IdentificationFacet,
-    ProvenanceFacet,
-    StructureFacet,
-    VariableField,
-)
+from dartfx.crosswalk import CrosswalkEngine
+from dartfx.crosswalk.writers.ddi_codebook import DdiCodebookWriter
 from dartfx.ddi.ddicodebook import (
     CodebookMetadata,
     ExternalResource,
@@ -44,6 +31,12 @@ from dartfx.ddi.ddicodebook import (
 )
 from dartfx.ddi.ddicodebook.utils import codebook_to_cdif_graph_with_stats
 
+from .ddi_json import (
+    _unwrap_payload,
+    codebook_metadata_to_ir,
+    extract_nada_json_metadata,
+    is_nada_metadata_json,
+)
 from .nada import NadaApiError, NadaServer
 
 _TEMPLATES_DIR = Path(__file__).parent / "templates"
@@ -88,6 +81,18 @@ def _unwrap_resources(payload: Any) -> list[dict[str, Any]]:
     return []
 
 
+def _unwrap_list_payload(payload: Any, *keys: str) -> list[dict[str, Any]]:
+    """Normalize NADA list responses (``data_files``, ``variables``, ``result``)."""
+    if isinstance(payload, list):
+        return [r for r in payload if isinstance(r, dict)]
+    if isinstance(payload, dict):
+        for key in (*keys, "result", "rows", "data"):
+            val = payload.get(key)
+            if isinstance(val, list):
+                return [r for r in val if isinstance(r, dict)]
+    return []
+
+
 def _clean_str(value: Any) -> str | None:
     if value is None:
         return None
@@ -98,10 +103,10 @@ def _clean_str(value: Any) -> str | None:
 class NadaStudy(BaseModel):
     """High-level interface to an IHSN NADA study/resource.
 
-    Uses DDI-Codebook XML as the authoritative core metadata source when available,
-    continuously enriched with NADA study JSON, external resources, and portal
-    registry metadata, and gracefully falls back to NADA study JSON for non-DDI
-    resources (documents, tables, geospatial, time series, etc.).
+    Uses NADA's DDI/Metadata JSON (``/api/catalog/json/{idno}``) as the primary
+    source of truth when available, enriched with ``/api/catalog/{idno}`` envelope
+    fields, external resources, and portal registry metadata, and gracefully falls
+    back to DDI-Codebook XML (for legacy NADA servers) or catalog JSON.
     """
 
     model_config = ConfigDict(arbitrary_types_allowed=True)
@@ -110,6 +115,12 @@ class NadaStudy(BaseModel):
     idno: str
     numeric_id: int | str | None = None
 
+    _ddi_json_loaded: bool = PrivateAttr(default=False)
+    _ddi_json_cache: dict[str, Any] | None = PrivateAttr(default=None)
+    _api_files_loaded: bool = PrivateAttr(default=False)
+    _api_files_cache: list[dict[str, Any]] | None = PrivateAttr(default=None)
+    _api_vars_loaded: bool = PrivateAttr(default=False)
+    _api_vars_cache: list[dict[str, Any]] | None = PrivateAttr(default=None)
     _ddi_xml_loaded: bool = PrivateAttr(default=False)
     _ddi_xml_cache: str | None = PrivateAttr(default=None)
     _codebook_loaded: bool = PrivateAttr(default=False)
@@ -139,6 +150,60 @@ class NadaStudy(BaseModel):
                     raise
             self._study_json_loaded = True
         return self._study_json_cache
+
+    @property
+    def ddi_json(self) -> dict[str, Any] | None:
+        """Fetch and cache full NADA DDI/Metadata JSON from ``/catalog/json/{idno}``."""
+        if not self._ddi_json_loaded:
+            num_id = self.numeric_id
+            if num_id is None and self._study_json_loaded:
+                num_id = self._study_json_cache.get("id")
+            candidate: dict[str, Any] | None = None
+            try:
+                raw_json = self.server.get_study_json(self.idno, numeric_id=num_id)
+                if isinstance(raw_json, dict) and raw_json:
+                    candidate = raw_json
+            except NadaApiError as err:
+                if err.status_code not in (400, 404, 422):
+                    raise
+            except Exception as err:
+                logging.debug(f"DDI JSON fetch failed for {self.idno}: {err}")
+
+            if candidate is None:
+                try:
+                    sjson = self.study_json
+                    if isinstance(sjson.get("metadata"), dict) and sjson["metadata"]:
+                        candidate = sjson["metadata"]
+                    elif is_nada_metadata_json(sjson):
+                        candidate = sjson
+                except Exception as err:
+                    logging.debug(f"Study JSON metadata fallback failed for {self.idno}: {err}")
+
+            self._ddi_json_cache = candidate
+            self._ddi_json_loaded = True
+        return self._ddi_json_cache
+
+    def _fetch_api_data_files(self) -> list[dict[str, Any]]:
+        if not self._api_files_loaded:
+            try:
+                raw = self.server.get_data_files(self.idno)
+                self._api_files_cache = _unwrap_list_payload(raw, "data_files", "files")
+            except Exception as err:
+                logging.debug(f"Data files fetch failed for {self.idno}: {err}")
+                self._api_files_cache = []
+            self._api_files_loaded = True
+        return self._api_files_cache or []
+
+    def _fetch_api_variables(self) -> list[dict[str, Any]]:
+        if not self._api_vars_loaded:
+            try:
+                raw = self.server.get_variables(self.idno)
+                self._api_vars_cache = _unwrap_list_payload(raw, "variables")
+            except Exception as err:
+                logging.debug(f"Variables fetch failed for {self.idno}: {err}")
+                self._api_vars_cache = []
+            self._api_vars_loaded = True
+        return self._api_vars_cache or []
 
     @property
     def ddi_xml(self) -> str | None:
@@ -222,22 +287,35 @@ class NadaStudy(BaseModel):
         return self._native_schema_cache
 
     def _ensure_exists(self) -> None:
-        """Verify that at least DDI XML or NADA study JSON exists for this IDNO."""
-        has_json = bool(self.study_json)
-        has_ddi = bool(self.ddi_xml)
-        if not has_json and not has_ddi:
+        """Verify that at least NADA JSON or DDI XML exists for this IDNO."""
+        has_json = bool(self.study_json) or bool(self.ddi_json)
+        if not has_json and not bool(self.ddi_xml):
             raise NadaApiError(
                 f"Study '{self.idno}' not found on NADA server {self.server.installation.clean_hostname}",
                 self.json_download_url,
                 404,
             )
 
+    def _is_microdata_json(self) -> bool:
+        djson = self.ddi_json
+        if not djson:
+            return False
+        meta_block, _ = _unwrap_payload(djson)
+        return isinstance(meta_block.get("study_desc"), dict) or isinstance(meta_block.get("doc_desc"), dict)
+
     @property
     def has_ddi(self) -> bool:
-        return self.codebook is not None
+        """Return ``True`` if this study has microdata/DDI metadata (JSON or XML)."""
+        return self._is_microdata_json() or self.codebook is not None
 
     @property
     def has_variables(self) -> bool:
+        """Return ``True`` if this study exposes variable-level metadata."""
+        djson = self.ddi_json
+        if djson:
+            meta_block, _ = _unwrap_payload(djson)
+            if meta_block.get("variables"):
+                return True
         cb = self.codebook
         return bool(cb and cb.search_variables())
 
@@ -256,6 +334,11 @@ class NadaStudy(BaseModel):
     def ddi_download_url(self) -> str:
         encoded = urllib.parse.quote(self.idno.strip(), safe="")
         return f"{self.server.url}/{self.server.api_base_path}/catalog/ddi/{encoded}"
+
+    @property
+    def ddi_json_download_url(self) -> str:
+        encoded = urllib.parse.quote(self.idno.strip(), safe="")
+        return f"{self.server.url}/{self.server.api_base_path}/catalog/json/{encoded}"
 
     @property
     def json_download_url(self) -> str:
@@ -280,12 +363,22 @@ class NadaStudy(BaseModel):
 
     @property
     def title(self) -> str:
+        if self.ddi_json:
+            meta_block, _ = _unwrap_payload(self.ddi_json)
+            t = _clean_str(meta_block.get("study_desc", {}).get("title_statement", {}).get("title"))
+            if t:
+                return t
         if self.codebook and self.codebook.get_title():
             return str(self.codebook.get_title())
         return str(self.study_json.get("title") or self.idno)
 
     @property
     def abstract(self) -> str | None:
+        if self.ddi_json:
+            meta_block, _ = _unwrap_payload(self.ddi_json)
+            s_info = meta_block.get("study_desc", {}).get("study_info", {})
+            if isinstance(s_info, dict) and s_info.get("abstract"):
+                return _clean_str(s_info.get("abstract"))
         if self.codebook and self.codebook.get_abstract():
             return self.codebook.get_abstract()
         s_info = self.study_json.get("metadata", {}).get("study_desc", {}).get("study_info", {})
@@ -301,39 +394,129 @@ class NadaStudy(BaseModel):
     def variables(self) -> list[VariableSummary]:
         return self.build_metadata(enrich_with_json=False, include_resources=False).variables
 
+    def _enrich_from_study_envelope(self, meta: CodebookMetadata, sjson: dict[str, Any]) -> None:
+        if not sjson:
+            return
+        if not meta.id:
+            meta.id = _clean_str(sjson.get("idno")) or self.idno
+        if not meta.title:
+            meta.title = _clean_str(sjson.get("title")) or self.idno
+        if not meta.doi and (doi_val := _clean_str(sjson.get("doi"))):
+            meta.doi = doi_val
+            meta.identifiers.append(StudyIdentifier(value=doi_val, agency="doi", is_doi=True))
+        if changed := _clean_str(sjson.get("changed")):
+            meta.date_modified = changed
+        if created := _clean_str(sjson.get("created")):
+            meta.date_created = meta.date_created or created
+            meta.date_published = meta.date_published or created
+        if access_type := _clean_str(sjson.get("data_access_type")):
+            meta.data_access_type = access_type
+        if access_url := _clean_str(sjson.get("data_access_url")):
+            meta.data_access_url = access_url
+        if col_id := _clean_str(sjson.get("repositoryid")):
+            meta.collection_id = col_id
+        if r_type := _clean_str(sjson.get("type")):
+            meta.resource_type = r_type
+
+        if not meta.abstract:
+            s_info = sjson.get("metadata", {}).get("study_desc", {}).get("study_info", {})
+            abs_text = (s_info.get("abstract") if isinstance(s_info, dict) else None) or sjson.get("abstract")
+            meta.abstract = _clean_str(abs_text)
+
+        if not meta.nations and (nation := _clean_str(sjson.get("nation"))):
+            meta.nations = [StudyNation(name=nation)]
+
+        if not meta.temporal_coverage:
+            ys = _clean_str(sjson.get("year_start"))
+            ye = _clean_str(sjson.get("year_end"))
+            if ys or ye:
+                meta.temporal_coverage = [TemporalRange(start=ys, end=ye)]
+
+        if not meta.authors and (auth_ent := _clean_str(sjson.get("authoring_entity"))):
+            meta.authors = [StudyAgent(name=auth_ent)]
+
+        if not meta.keywords and isinstance(sjson.get("tags"), list):
+            meta.keywords = [StudyKeyword(value=str(t)) for t in sjson["tags"] if t]
+
     def build_metadata(
         self,
         enrich_with_json: bool = True,
         include_resources: bool = True,
+        metadata_source: Literal["auto", "json", "xml"] = "auto",
     ) -> CodebookMetadata:
-        """Build canonical ``CodebookMetadata`` from DDI-Codebook + NADA JSON + portal registry."""
-        cb = self.codebook
-        sjson: dict[str, Any] = {}
-        if enrich_with_json or cb is None:
-            try:
-                sjson = self.study_json
-            except NadaApiError:
-                if cb is None:
-                    raise
-                sjson = {}
+        """Build canonical ``CodebookMetadata`` from NADA JSON (primary) or DDI-Codebook XML."""
+        mode = metadata_source.strip().lower()
+        if mode not in ("auto", "json", "xml"):
+            raise ValueError(f"Unsupported metadata_source '{metadata_source}'. Use 'auto', 'json', or 'xml'.")
 
-        if cb is None and not sjson:
+        sjson: dict[str, Any] = {}
+        try:
+            sjson = self.study_json
+        except NadaApiError:
+            sjson = {}
+
+        djson: dict[str, Any] | None = None
+        cb: codeBookType | None = None
+        meta: CodebookMetadata | None = None
+
+        if mode in ("auto", "json"):
+            djson = self.ddi_json
+            if djson is not None and is_nada_metadata_json(djson):
+                meta_block, _ = _unwrap_payload(djson)
+                is_micro = isinstance(meta_block.get("study_desc"), dict) or isinstance(
+                    meta_block.get("doc_desc"), dict
+                )
+                api_files: list[dict[str, Any]] | None = None
+                api_vars: list[dict[str, Any]] | None = None
+                if is_micro:
+                    if not meta_block.get("data_files"):
+                        api_files = self._fetch_api_data_files()
+                    if not meta_block.get("variables"):
+                        api_vars = self._fetch_api_variables()
+                meta = extract_nada_json_metadata(
+                    djson,
+                    study_envelope=sjson if enrich_with_json else None,
+                    data_files=api_files,
+                    variables=api_vars,
+                    idno=self.idno,
+                )
+                # In auto mode, if microdata JSON lacks variables/files, supplement from XML if present
+                if mode == "auto" and is_micro and not meta.variables and not meta.files:
+                    cb = self.codebook
+                    if cb is not None:
+                        xml_meta = extract_codebook_metadata(cb)
+                        meta.files = xml_meta.files
+                        meta.variables = xml_meta.variables
+
+        if meta is None and mode in ("auto", "xml"):
+            cb = self.codebook
+            if cb is not None:
+                meta = extract_codebook_metadata(cb)
+                if enrich_with_json:
+                    self._enrich_from_study_envelope(meta, sjson)
+            elif sjson:
+                meta = CodebookMetadata(id=self.idno)
+                self._enrich_from_study_envelope(meta, sjson)
+
+        if meta is None and sjson:
+            meta = CodebookMetadata(id=self.idno)
+            self._enrich_from_study_envelope(meta, sjson)
+
+        if meta is None:
             raise NadaApiError(
                 f"Study '{self.idno}' not found on NADA server {self.server.installation.clean_hostname}",
                 self.json_download_url,
                 404,
             )
 
-        meta = extract_codebook_metadata(cb) if cb is not None else CodebookMetadata(id=self.idno)
-
         # Portal / ServerInstallation enrichment
         inst = self.server.installation
         meta.catalog_name = inst.name or inst.clean_hostname
         meta.catalog_url = inst.url
         meta.landing_page = self.server.get_study_url(self.idno, numeric_id=sjson.get("id") or self.numeric_id)
-        if cb is not None:
+        if cb is not None or self._is_microdata_json():
             meta.ddi_url = self.ddi_download_url
-        meta.json_url = self.json_download_url
+        meta.json_url = self.ddi_json_download_url if djson is not None else self.json_download_url
         meta.portal_domains = list(inst.domains or [])
         if inst.custodian:
             meta.provider_org = StudyAgent(
@@ -346,49 +529,6 @@ class NadaStudy(BaseModel):
             if inst.geocoverage.description:
                 meta.portal_spatial = [inst.geocoverage.description]
 
-        # NADA study JSON enrichment & fallback
-        if sjson:
-            if not meta.id:
-                meta.id = _clean_str(sjson.get("idno")) or self.idno
-            if not meta.title:
-                meta.title = _clean_str(sjson.get("title")) or self.idno
-            if not meta.doi and (doi_val := _clean_str(sjson.get("doi"))):
-                meta.doi = doi_val
-                meta.identifiers.append(StudyIdentifier(value=doi_val, agency="doi", is_doi=True))
-            if changed := _clean_str(sjson.get("changed")):
-                meta.date_modified = changed
-            if created := _clean_str(sjson.get("created")):
-                meta.date_created = meta.date_created or created
-                meta.date_published = meta.date_published or created
-            if access_type := _clean_str(sjson.get("data_access_type")):
-                meta.data_access_type = access_type
-            if access_url := _clean_str(sjson.get("data_access_url")):
-                meta.data_access_url = access_url
-            if col_id := _clean_str(sjson.get("repositoryid")):
-                meta.collection_id = col_id
-            if r_type := _clean_str(sjson.get("type")):
-                meta.resource_type = r_type
-
-            if not meta.abstract:
-                s_info = sjson.get("metadata", {}).get("study_desc", {}).get("study_info", {})
-                abs_text = (s_info.get("abstract") if isinstance(s_info, dict) else None) or sjson.get("abstract")
-                meta.abstract = _clean_str(abs_text)
-
-            if not meta.nations and (nation := _clean_str(sjson.get("nation"))):
-                meta.nations = [StudyNation(name=nation)]
-
-            if not meta.temporal_coverage:
-                ys = _clean_str(sjson.get("year_start"))
-                ye = _clean_str(sjson.get("year_end"))
-                if ys or ye:
-                    meta.temporal_coverage = [TemporalRange(start=ys, end=ye)]
-
-            if not meta.authors and (auth_ent := _clean_str(sjson.get("authoring_entity"))):
-                meta.authors = [StudyAgent(name=auth_ent)]
-
-            if not meta.keywords and isinstance(sjson.get("tags"), list):
-                meta.keywords = [StudyKeyword(value=str(t)) for t in sjson["tags"] if t]
-
         # External resources
         if include_resources:
             ext_res: list[ExternalResource] = []
@@ -396,7 +536,6 @@ class NadaStudy(BaseModel):
                 r_title = _clean_str(res.get("title") or res.get("filename")) or "Resource"
                 r_url = _clean_str(res.get("filename"))
                 if r_url and not r_url.startswith(("http://", "https://")):
-                    # NADA stores relative filenames for downloadable resources
                     r_url = None
                 if not r_url:
                     r_url = _clean_str(res.get("url") or res.get("link"))
@@ -418,75 +557,104 @@ class NadaStudy(BaseModel):
         pretty: bool = False,
         include_variables: bool = True,
         max_variables: int | None = None,
+        source: Literal["xml", "json", "auto"] = "xml",
     ) -> str:
-        """Return DDI-Codebook XML (raises ``ValueError`` for non-DDI resources)."""
+        """Return DDI-Codebook XML from upstream NADA (``xml``, default) or synthesized from JSON (``json``)."""
         self._ensure_exists()
-        xml = self.ddi_xml
-        if not xml:
-            raise ValueError(f"Study '{self.idno}' does not expose DDI-Codebook XML (requires a microdata/DDI study).")
-        if not include_variables or max_variables is not None:
-            from lxml import etree
+        mode = source.strip().lower()
+        if mode not in ("xml", "json", "auto"):
+            raise ValueError(f"Unsupported DDI Codebook source '{source}'. Supported: xml, json, auto.")
 
-            root = etree.fromstring(xml.encode("utf-8"))
-            for dd in list(root):
-                local = etree.QName(dd).localname if isinstance(dd.tag, str) else ""
-                if local == "dataDscr":
+        if mode in ("xml", "auto"):
+            xml = self.ddi_xml
+            if xml:
+                if (not include_variables or max_variables is not None) and self.codebook is not None:
+                    cb_copy = self.codebook.model_copy(deep=True)
                     if not include_variables:
-                        root.remove(dd)
-                    elif max_variables is not None:
-                        limit = max(0, max_variables)
-                        kept = 0
-                        for child in list(dd):
-                            child_local = etree.QName(child).localname if isinstance(child.tag, str) else ""
-                            if child_local == "var":
-                                if kept >= limit:
-                                    dd.remove(child)
-                                else:
-                                    kept += 1
-            if pretty:
-                etree.indent(root, space="  ")
-            return etree.tostring(root, encoding="utf-8", xml_declaration=True).decode("utf-8")
-        if pretty and self.codebook is not None:
-            return self.codebook.to_xml_string(pretty=True)
-        return xml
+                        cb_copy.dataDscr = []
+                    elif max_variables is not None and cb_copy.dataDscr:
+                        for dd in cb_copy.dataDscr:
+                            if getattr(dd, "var", None):
+                                dd.var = dd.var[: max(0, int(max_variables))]
+                    return str(cb_copy.to_xml_string(pretty=pretty))
+                if pretty and self.codebook is not None:
+                    return self.codebook.to_xml_string(pretty=True)
+                return xml
+            if mode == "xml":
+                raise ValueError(
+                    f"Study '{self.idno}' does not expose DDI-Codebook XML (requires a microdata/DDI study)."
+                )
+
+        # mode == "json" or "auto" fallback
+        if not self._is_microdata_json():
+            raise ValueError(
+                f"Study '{self.idno}' does not contain microdata/DDI metadata for DDI-Codebook XML synthesis."
+            )
+        meta = self.build_metadata(metadata_source="json")
+        ir = codebook_metadata_to_ir(meta, source_spec="nada", source_version="5.0")
+        xml_str = str(
+            DdiCodebookWriter().write(
+                ir,
+                version="2.5",
+                include_variables=include_variables,
+                max_variables=max_variables,
+            )
+        )
+        if pretty:
+            return loadxmlstring(xml_str).to_xml_string(pretty=True)
+        return xml_str
 
     def get_ddi_cdif_graph_with_stats(
         self,
         use_skos: bool = True,
         files: list[str] | None = None,
-        max_variables: int | None = None,
         include_variables: bool = True,
+        max_variables: int | None = None,
     ) -> tuple[Graph, dict[str, Any]]:
-        """Convert DDI-Codebook XML to a DDI-CDI RDF graph with allocation stats."""
+        """Convert NADA metadata (JSON-first, XML fallback) to a DDI-CDI RDF graph with allocation stats."""
         self._ensure_exists()
-        cb = self.codebook
-        if cb is None:
-            raise ValueError(f"Study '{self.idno}' does not have DDI-Codebook XML (requires a microdata/DDI study).")
-        if not cb.fileDscr or (include_variables and not cb.search_variables()):
+        if not self.has_ddi:
+            raise ValueError(
+                f"Study '{self.idno}' does not have DDI-Codebook metadata (requires a microdata/DDI study)."
+            )
+
+        meta = self.build_metadata()
+        if not meta.files or not meta.variables:
             raise ValueError(f"Study '{self.idno}' does not contain tabular file/variable metadata for DDI-CDI.")
+
+        effective_max = 0 if not include_variables else max_variables
+        if self._is_microdata_json():
+            ir = codebook_metadata_to_ir(meta, source_spec="nada", source_version="5.0")
+            cb = DdiCodebookWriter().write(ir, version="2.6", as_model=True)
+        else:
+            cb = self.codebook
+            if cb is None:
+                raise ValueError(
+                    f"Study '{self.idno}' does not have DDI-Codebook XML (requires a microdata/DDI study)."
+                )
+
         return codebook_to_cdif_graph_with_stats(
             cb,
             base_uri=self.landing_page,
             files=files,
             use_skos=use_skos,
-            max_variables=max_variables,
+            max_variables=effective_max,
             strict_ids=False,
-            include_variables=include_variables,
         )
 
     def get_ddi_cdif_graph(
         self,
         use_skos: bool = True,
         files: list[str] | None = None,
-        max_variables: int | None = None,
         include_variables: bool = True,
+        max_variables: int | None = None,
     ) -> Graph:
-        """Convert DDI-Codebook XML to a DDI-CDI RDF graph."""
+        """Convert NADA metadata to a DDI-CDI RDF graph."""
         graph, _ = self.get_ddi_cdif_graph_with_stats(
             use_skos=use_skos,
             files=files,
-            max_variables=max_variables,
             include_variables=include_variables,
+            max_variables=max_variables,
         )
         return graph
 
@@ -543,108 +711,17 @@ class NadaStudy(BaseModel):
         gen = NadaDcatGenerator(server=self.server, studies=[self], profile=profile)
         return gen.get_graph()
 
-    def _build_croissant_ir(self, meta: CodebookMetadata) -> FairMetadataIR:
-        """Convert ``CodebookMetadata`` into ``FairMetadataIR`` for Croissant export."""
-        files = [
-            DistributionFile(
-                id=f.id,
-                name=f.name or f.id,
-                description=f.description,
-                download_url=f.download_url,
-                media_type=f.media_type,
-                row_count=f.case_count,
-                var_count=f.variable_count,
-            )
-            for f in meta.files
-        ]
-        codelists: dict[str, CodeList] = {}
-        variables: list[VariableField] = []
-        for v in meta.variables:
-            cl_id: str | None = None
-            if v.categories:
-                cl_id = f"cl_{v.id}"
-                codelists[cl_id] = CodeList(
-                    id=cl_id,
-                    name=v.label or v.name,
-                    categories=[
-                        CodeCategory(value=str(c.value), label=c.label, is_missing=bool(c.is_missing))
-                        for c in v.categories
-                    ],
-                )
-            dtype = (
-                v.data_type
-                if v.data_type in {"integer", "number", "float", "boolean", "date", "datetime"}
-                else "string"
-            )
-            variables.append(
-                VariableField(
-                    id=v.id,
-                    name=v.name,
-                    label=v.label,
-                    description=v.description,
-                    file_id=v.file_ids[0] if v.file_ids else (files[0].id if files else None),
-                    data_type=dtype,  # type: ignore[arg-type]
-                    codelist_id=cl_id,
-                    question_text=v.question_text,
-                )
-            )
-        publishers = [
-            Agent(name=p.name, agent_type="organization", role="publisher", url=p.uri or meta.catalog_url)
-            for p in (list(meta.distributors) + list(meta.producers))
-            if p.name
-        ]
-        if not publishers and meta.provider_org and meta.provider_org.name:
-            publishers.append(
-                Agent(
-                    name=meta.provider_org.name,
-                    agent_type="organization",
-                    role="publisher",
-                    url=meta.provider_org.uri or meta.catalog_url,
-                )
-            )
-        elif not publishers and meta.catalog_name:
-            publishers.append(Agent(name=meta.catalog_name, agent_type="organization", url=meta.catalog_url))
-
-        creators = [Agent(name=a.name, role="creator") for a in meta.authors if a.name]
-        return FairMetadataIR(
-            identification=IdentificationFacet(
-                id=meta.id or self.idno,
-                doi=meta.doi,
-                version=meta.version,
-                landing_page=meta.landing_page,
-            ),
-            descriptive=DescriptiveFacet(
-                title=meta.title or meta.id or self.idno,
-                abstract=meta.abstract,
-                keywords=[k.value for k in meta.keywords if k.value],
-                languages=[meta.language] if meta.language else [],
-            ),
-            agents=AgentsFacet(creators=creators, publishers=publishers),
-            access_and_rights=AccessAndRightsFacet(
-                license=meta.license_url or meta.license,
-                citation=meta.citation,
-            ),
-            distributions=DistributionsFacet(files=files),
-            structure=StructureFacet(variables=variables),
-            codelists=codelists,
-            provenance=ProvenanceFacet(
-                source_spec="ddi-c",
-                date_modified=meta.date_modified,
-                date_published=meta.date_published,
-            ),
-        )
-
     def get_croissant(
         self,
         source: Literal["ddi", "native", "auto"] = "ddi",
         include_codes: bool = True,
         max_codes: int = 100,
         files: list[str] | None = None,
+        include_variables: bool = True,
         max_variables: int | None = None,
         croissant_version: str = "1.1",
-        include_variables: bool = True,
     ) -> dict[str, Any]:
-        """Return MLCommons Croissant JSON-LD from DDI-Codebook (default) or NADA native endpoint."""
+        """Return MLCommons Croissant JSON-LD from NADA metadata (default) or NADA native endpoint."""
         self._ensure_exists()
         mode = source.strip().lower()
         if mode not in ("ddi", "native", "auto"):
@@ -658,7 +735,7 @@ class NadaStudy(BaseModel):
 
         if mode == "auto":
             if self.has_variables:
-                ir = self._build_croissant_ir(self.build_metadata())
+                ir = codebook_metadata_to_ir(self.build_metadata())
                 engine = CrosswalkEngine(load_plugins=False)
                 return dict(
                     engine.write(
@@ -667,8 +744,8 @@ class NadaStudy(BaseModel):
                         include_codes=include_codes,
                         max_codes=max_codes,
                         files=files,
-                        max_variables=max_variables,
                         include_variables=include_variables,
+                        max_variables=max_variables,
                     )
                 )
             native = self.native_croissant
@@ -677,7 +754,7 @@ class NadaStudy(BaseModel):
             raise ValueError(f"Study '{self.idno}' has neither tabular DDI variables nor native Croissant metadata.")
 
         # Default: source == "ddi"
-        ir = self._build_croissant_ir(self.build_metadata())
+        ir = codebook_metadata_to_ir(self.build_metadata())
         engine = CrosswalkEngine(load_plugins=False)
         return dict(
             engine.write(
@@ -686,43 +763,44 @@ class NadaStudy(BaseModel):
                 include_codes=include_codes,
                 max_codes=max_codes,
                 files=files,
-                max_variables=max_variables,
                 include_variables=include_variables,
+                max_variables=max_variables,
             )
         )
 
     def get_fair_metadata(self) -> dict[str, list[dict[str, Any]]]:
-        """Return normalized FAIR concept dictionary resolved from DDI-Codebook + NADA JSON."""
+        """Return normalized FAIR concept dictionary resolved from NADA JSON + portal registry."""
         meta = self.build_metadata()
         out: dict[str, list[dict[str, Any]]] = {}
+        primary_src = "nada_json" if self.ddi_json is not None else ("ddi" if self.has_ddi else "nada_json")
 
         def _add(concept: str, val: str | None, source: str) -> None:
             if val:
                 out.setdefault(concept, []).append({"value": val, "source": source})
 
-        _add("identifier", meta.id, "ddi" if self.has_ddi else "nada_json")
-        _add("doi", meta.doi, "nada_json" if self.doi else "ddi")
-        _add("title", meta.title, "ddi" if self.has_ddi else "nada_json")
-        _add("description", meta.abstract, "ddi" if self.has_ddi else "nada_json")
-        _add("language", meta.language, "ddi")
-        _add("date_issued", meta.date_published, "ddi")
-        _add("date_modified", meta.date_modified, "nada_json" if self.study_json.get("changed") else "ddi")
+        _add("identifier", meta.id, primary_src)
+        _add("doi", meta.doi, "nada_json" if self.doi or self.ddi_json is not None else "ddi")
+        _add("title", meta.title, primary_src)
+        _add("description", meta.abstract, primary_src)
+        _add("language", meta.language, primary_src)
+        _add("date_issued", meta.date_published, primary_src)
+        _add("date_modified", meta.date_modified, "nada_json" if self.study_json.get("changed") else primary_src)
         _add("access_rights", meta.data_access_type, "nada_json")
         for cond in meta.access_conditions:
-            _add("access_rights", cond, "ddi")
-        _add("license", meta.license_url or meta.license, "ddi")
+            _add("access_rights", cond, primary_src)
+        _add("license", meta.license_url or meta.license, primary_src)
         for nat in meta.nations:
-            _add("spatial_coverage", nat.name, "ddi" if self.has_ddi else "nada_json")
+            _add("spatial_coverage", nat.name, primary_src)
         for gn in meta.portal_geonames:
             _add("spatial_coverage", gn, "portal")
         for tr in meta.temporal_coverage:
-            _add("temporal_coverage", tr.to_iso_interval(), "ddi" if self.has_ddi else "nada_json")
+            _add("temporal_coverage", tr.to_iso_interval(), primary_src)
         for prod in meta.producers:
-            _add("publisher_unit", prod.name, "ddi")
+            _add("publisher_unit", prod.name, primary_src)
         if meta.provider_org:
             _add("provider", meta.provider_org.name, "portal")
         for meth in meta.collection_mode:
-            _add("methodology", meth, "ddi")
+            _add("methodology", meth, primary_src)
         return out
 
     def get_markdown(self, sections: list[str] | None = None) -> str:
@@ -754,6 +832,7 @@ class NadaStudy(BaseModel):
                 base_url=self.server.url,
                 idno=self.idno,
                 json_url=self.json_download_url,
+                ddi_json_url=self.ddi_json_download_url,
                 ddi_url=self.ddi_download_url,
                 has_ddi=self.has_ddi,
             ).strip()

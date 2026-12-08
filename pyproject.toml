@@ -37,6 +37,12 @@ dependencies = [
 [project.scripts]
 dartfx-nada = "dartfx.nada.cli:app"
 
+[project.entry-points."dartfx.crosswalk.readers"]
+nada = "dartfx.nada.crosswalk:NadaCrosswalkReader"
+
+[project.entry-points."dartfx.crosswalk.mappings"]
+nada = "dartfx.nada.crosswalk:get_nada_mapping_path"
+
 [project.urls]
 Documentation = "https://github.com/DataArtifex/nada-toolkit#readme"
 Issues = "https://github.com/DataArtifex/nada-toolkit/issues"

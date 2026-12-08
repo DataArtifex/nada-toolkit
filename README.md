@@ -27,7 +27,8 @@ NADA (National Data Archive) is an open-source data cataloging system widely use
 
 - 🌍 **Worldwide Server Discovery**: Registry engine supporting known NADA deployments worldwide, with ISO 3166-1 alpha-2 country crosswalk and filtering.
 - 🔍 **Catalog Search**: Comprehensive search client with support for keyword queries, collection filters, date ranges, and sorting.
-- 📦 **Multi-Format Export & Retrieval**: Retrieve study metadata in DDI CodeBook 2.5 XML (`ddi`), NADA study metadata JSON (`json`), documentation / external resources (`resources`), MLCommons Croissant (`croissant`), and Google Dataset Search Schema.org (`schema`).
+- 📦 **Multi-Format Export & Retrieval**: Uses NADA's DDI/Metadata JSON (`/api/catalog/json/{idno}`) as the primary source of truth (supporting both microdata and non-microdata resources with DDI-Codebook XML fallback for legacy servers), and exports to DDI CodeBook 2.5 XML (`ddi`), CDIF 2.0, W3C DCAT, DDI-CDI, MLCommons Croissant (`croissant`), Markdown, and Google Dataset Search Schema.org (`schema`).
+- 🔌 **Crosswalk Plugin (`nada@5.0`)**: Registers `NadaCrosswalkReader` and `nada_crosswalk.yaml` with `dartfx-crosswalk` for direct conversion from NADA JSON to `cdif`, `dcat`, `croissant`, `fairschema`, `ddi-c`, `ddi-l`, and `ddi-cdi`.
 - 🚜 **Resilient Incremental Harvester**:
   - Concurrent multi-threaded execution (`--workers` / `-w`, default: 4) with thread-safe tracking and Rich progress visualization.
   - Incremental diff synchronization (Additions, Updates, Deletions) backed by `.manifest.json`.

@@ -1,4 +1,7 @@
-# Study JSON metadata
+# NADA DDI/Metadata JSON (primary source of truth)
+curl -s "{{ ddi_json_url }}" | jq .
+
+# NADA Study Catalog JSON envelope
 curl -s "{{ json_url }}" | jq .
 
 # DDI-Codebook XML

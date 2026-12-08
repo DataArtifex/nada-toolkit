@@ -175,7 +175,15 @@ class NadaCdifGenerator:
         access_type = row.get("data_access_type")
         access_note = f"Access type: {access_type}" if access_type else f"Access governed by {cat_url}"
 
-        downloads: list[DataDownload] = []
+        downloads: list[DataDownload] = [
+            typed_model(
+                DataDownload(
+                    name=f"{title} (NADA Metadata JSON)",
+                    content_url=f"{self.server.url}/{self.server.api_base_path}/catalog/json/{idno}",
+                    encoding_format=["application/json"],
+                )
+            )
+        ]
         if row.get("type") in (None, "survey"):
             downloads.append(
                 typed_model(

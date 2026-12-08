@@ -5,6 +5,18 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+- **NADA DDI/Metadata JSON Parser (`ddi_json.py`)**: `extract_nada_json_metadata()`, `is_nada_metadata_json()`, and `codebook_metadata_to_ir()` grounded in `worldbank/metadata-schemas` (microdata + non-microdata schemas).
+- **`nada` Crosswalk Plugin (`crosswalk.py`)**: Registered `NadaCrosswalkReader` (`spec_id = "nada"`) and `data/nada_crosswalk.yaml` via `dartfx.crosswalk.readers` and `dartfx.crosswalk.mappings` entry points.
+- **Synthesized DDI-Codebook Option**: Added `source: Literal["xml", "json", "auto"] = "xml"` to `NadaStudy.get_ddi_codebook()` (default `"xml"` preserves official upstream NADA server XML; `"json"` synthesizes XML from NADA JSON).
+
+### Changed
+- **NADA JSON as Source of Truth (`NadaStudy`)**: `build_metadata()`, `has_ddi`, `has_variables`, `files`, `variables`, `title`, `abstract`, `get_ddi_cdif_graph_with_stats()`, `get_croissant()`, and `get_fair_metadata()` now use `/api/catalog/json/{idno}` as primary source (with lazy `/data_files` & `/variables` hydration and DDI XML fallback for legacy servers).
+- **Harvester Default Format**: Changed default `metadata_format` / `metadata_formats` / `--formats` in `harvester.py` from `"ddi"` to `"json"` to support both microdata and non-microdata resources.
+- **CDIF Search Results**: Updated `NadaCdifGenerator.build_from_search_result()` to include NADA Metadata JSON `DataDownload` entries alongside DDI-Codebook XML.
+
 ## [0.5.0] - 2026-12-06
 
 ### Changed

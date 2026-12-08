@@ -5,7 +5,9 @@ from dotenv import find_dotenv, load_dotenv
 
 from .__about__ import __version__
 from .cdif import NadaCdifGenerator
+from .crosswalk import NadaCrosswalkReader
 from .dcat import NadaDcatGenerator
+from .ddi_json import codebook_metadata_to_ir, extract_nada_json_metadata, is_nada_metadata_json
 from .harvester import (
     ServerHarvester,
     abbreviate_error,
@@ -61,6 +63,7 @@ __all__ = [
     "NADA_DIRECTORY_URLS",
     "NadaApiError",
     "NadaCdifGenerator",
+    "NadaCrosswalkReader",
     "NadaDataset",
     "NadaDcatGenerator",
     "NadaServer",
@@ -72,7 +75,9 @@ __all__ = [
     "analyze_harvest_errors",
     "check_servers_markdown",
     "classify_harvest_error",
+    "codebook_metadata_to_ir",
     "display_server_stats",
+    "extract_nada_json_metadata",
     "extract_server_environment",
     "fetch_active_studies",
     "fetch_active_surveys",
@@ -86,6 +91,7 @@ __all__ = [
     "get_iso2_code",
     "get_known_servers",
     "get_server_dir_name",
+    "is_nada_metadata_json",
     "load_bundled_servers_yaml",
     "matches_country",
     "render_servers_markdown",

@@ -24,7 +24,7 @@ The toolkit is designed to be a high-level, type-safe wrapper around the IHSN NA
 5.  **`ServerHarvester` / Metadata Harvester**: A resilient bulk metadata synchronization subsystem.
     - Consumes the unified `fetch_nada_installations` registry engine.
     - **Concurrent Multi-Threaded Execution**: Multi-threaded harvesting engine powered by `ThreadPoolExecutor` (`--workers` / `-w`, default: 4) with thread-safe manifest tracking, error recording, file writes, and Rich progress visualization backed by `threading.Lock()`.
-    - Multi-format harvesting: DDI 2.5 CodeBook XML (`ddi`), Survey Metadata JSON (`json`), External Resources & Documentation (`resources`), MLCommons Croissant JSON-LD (`croissant`), and Google Dataset Search Schema.org JSON-LD (`schema`).
+    - Multi-format harvesting: NADA DDI/Metadata JSON (`json`, default), DDI 2.5 CodeBook XML (`ddi`), External Resources & Documentation (`resources`), MLCommons Croissant JSON-LD (`croissant`), and Google Dataset Search Schema.org JSON-LD (`schema`).
     - **Resource Type Filtering**: Defaults to harvesting microdata (`survey` resource type) via `--type` / `-t`, preventing non-microdata entries (such as publications, documents, tables, or geospatial layers) from triggering invalid DDI downloads while allowing `--type all` or specific type overrides.
     - **Survey-Level Packaging Granularity**: Exports are fetched per-survey from NADA endpoints (`/catalog/ddi/{idno}`, `/catalog/json/{idno}`, `/catalog/resources/{idno}`, `/catalog/croissant/{idno}`, and landing page Schema.org extraction).
     - Incremental diff synchronization (Additions, Updates, Unchanged, Deletions) backed by `.manifest.json`.
@@ -117,6 +117,11 @@ Transparent HTTP caching via `requests-cache` is built-in for interactive API se
 
 ### Error Handling
 A custom `NadaApiError` exception provides detailed information about API failures, including status codes, request URLs, and raw response content. The harvester engine categorizes network vs schema/permission failures into non-recoverable error registries to eliminate redundant HTTP requests on subsequent runs.
+
+### NADA DDI/Metadata JSON Source of Truth & Crosswalk Plugin
+- `ddi_json.py`: Parses NADA's World Bank `metadata-schemas` JSON payloads (`doc_desc`, `study_desc`, `data_files`, `variables` for microdata; `document_description`, `table_description`, `series_description`, `description`, `project_desc`, `image_description` for non-microdata) into `CodebookMetadata` and `FairMetadataIR`.
+- `study.py` (`NadaStudy`): Uses `ddi_json` (`/api/catalog/json/{idno}`) as the primary source of truth with lazy `/data_files` and `/variables` hydration and DDI-Codebook XML fallback. `get_ddi_codebook(source="xml"|"json"|"auto")` defaults to `"xml"` (official NADA server XML export) and supports `"json"` synthesis via `DdiCodebookWriter`.
+- `crosswalk.py` & `data/nada_crosswalk.yaml`: Registers `NadaCrosswalkReader` (`spec_id = "nada"`) via `dartfx.crosswalk.readers` and `dartfx.crosswalk.mappings` entry points.
 
 ### Strict Typing & Testing
 The project follows strict type hinting and is continuously validated using `ruff`, `pyrefly`, and `pytest`.
