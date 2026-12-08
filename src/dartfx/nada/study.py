@@ -413,12 +413,39 @@ class NadaStudy(BaseModel):
 
         return meta
 
-    def get_ddi_codebook(self, pretty: bool = False) -> str:
+    def get_ddi_codebook(
+        self,
+        pretty: bool = False,
+        include_variables: bool = True,
+        max_variables: int | None = None,
+    ) -> str:
         """Return DDI-Codebook XML (raises ``ValueError`` for non-DDI resources)."""
         self._ensure_exists()
         xml = self.ddi_xml
         if not xml:
             raise ValueError(f"Study '{self.idno}' does not expose DDI-Codebook XML (requires a microdata/DDI study).")
+        if not include_variables or max_variables is not None:
+            from lxml import etree
+
+            root = etree.fromstring(xml.encode("utf-8"))
+            for dd in list(root):
+                local = etree.QName(dd).localname if isinstance(dd.tag, str) else ""
+                if local == "dataDscr":
+                    if not include_variables:
+                        root.remove(dd)
+                    elif max_variables is not None:
+                        limit = max(0, max_variables)
+                        kept = 0
+                        for child in list(dd):
+                            child_local = etree.QName(child).localname if isinstance(child.tag, str) else ""
+                            if child_local == "var":
+                                if kept >= limit:
+                                    dd.remove(child)
+                                else:
+                                    kept += 1
+            if pretty:
+                etree.indent(root, space="  ")
+            return etree.tostring(root, encoding="utf-8", xml_declaration=True).decode("utf-8")
         if pretty and self.codebook is not None:
             return self.codebook.to_xml_string(pretty=True)
         return xml
@@ -428,13 +455,14 @@ class NadaStudy(BaseModel):
         use_skos: bool = True,
         files: list[str] | None = None,
         max_variables: int | None = None,
+        include_variables: bool = True,
     ) -> tuple[Graph, dict[str, Any]]:
         """Convert DDI-Codebook XML to a DDI-CDI RDF graph with allocation stats."""
         self._ensure_exists()
         cb = self.codebook
         if cb is None:
             raise ValueError(f"Study '{self.idno}' does not have DDI-Codebook XML (requires a microdata/DDI study).")
-        if not cb.fileDscr or not cb.search_variables():
+        if not cb.fileDscr or (include_variables and not cb.search_variables()):
             raise ValueError(f"Study '{self.idno}' does not contain tabular file/variable metadata for DDI-CDI.")
         return codebook_to_cdif_graph_with_stats(
             cb,
@@ -443,6 +471,7 @@ class NadaStudy(BaseModel):
             use_skos=use_skos,
             max_variables=max_variables,
             strict_ids=False,
+            include_variables=include_variables,
         )
 
     def get_ddi_cdif_graph(
@@ -450,12 +479,14 @@ class NadaStudy(BaseModel):
         use_skos: bool = True,
         files: list[str] | None = None,
         max_variables: int | None = None,
+        include_variables: bool = True,
     ) -> Graph:
         """Convert DDI-Codebook XML to a DDI-CDI RDF graph."""
         graph, _ = self.get_ddi_cdif_graph_with_stats(
             use_skos=use_skos,
             files=files,
             max_variables=max_variables,
+            include_variables=include_variables,
         )
         return graph
 
@@ -611,6 +642,7 @@ class NadaStudy(BaseModel):
         files: list[str] | None = None,
         max_variables: int | None = None,
         croissant_version: str = "1.1",
+        include_variables: bool = True,
     ) -> dict[str, Any]:
         """Return MLCommons Croissant JSON-LD from DDI-Codebook (default) or NADA native endpoint."""
         self._ensure_exists()
@@ -636,6 +668,7 @@ class NadaStudy(BaseModel):
                         max_codes=max_codes,
                         files=files,
                         max_variables=max_variables,
+                        include_variables=include_variables,
                     )
                 )
             native = self.native_croissant
@@ -654,6 +687,7 @@ class NadaStudy(BaseModel):
                 max_codes=max_codes,
                 files=files,
                 max_variables=max_variables,
+                include_variables=include_variables,
             )
         )
 
