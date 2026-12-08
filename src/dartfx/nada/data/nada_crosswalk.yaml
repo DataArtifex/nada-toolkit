@@ -12,6 +12,10 @@ mappings:
     target_path: "study_desc.title_statement.identifiers[type='doi'].identifier | datacite.doi | doi"
     match: exactMatch
     requirement: recommended
+  - ir_path: identification.urn
+    target_path: "study_desc.title_statement.idno | identifiers[type='urn'].identifier"
+    match: closeMatch
+    requirement: optional
   - ir_path: identification.identifiers
     target_path: "study_desc.title_statement.identifiers[]"
     match: exactMatch
@@ -28,10 +32,6 @@ mappings:
     target_path: "study_desc.title_statement.title"
     match: exactMatch
     requirement: required
-  - ir_path: descriptive.alt_titles
-    target_path: "study_desc.title_statement.alternate_title"
-    match: exactMatch
-    requirement: optional
   - ir_path: descriptive.abstract
     target_path: "study_desc.study_info.abstract"
     match: exactMatch
@@ -64,20 +64,25 @@ mappings:
     target_path: "study_desc.distribution_statement.contact[]"
     match: exactMatch
     requirement: optional
+  - ir_path: agents.identifiers
+    target_path: "study_desc.authoring_entity[].affiliation | distributors[].uri"
+    match: narrowMatch
+    requirement: optional
+    loss_note: "NADA DDI JSON schema lacks standardized ROR/ORCID fields on agents."
   - ir_path: coverage.temporal
     target_path: "study_desc.study_info.coll_dates[] | study_desc.study_info.time_periods[]"
     match: exactMatch
     requirement: optional
   - ir_path: coverage.spatial
-    target_path: "study_desc.study_info.nation[] | study_desc.study_info.geog_coverage | study_desc.study_info.bbox[]"
+    target_path: "study_desc.study_info.nation[] | study_desc.study_info.geog_coverage"
+    match: exactMatch
+    requirement: optional
+  - ir_path: coverage.bboxes
+    target_path: "study_desc.study_info.bbox[]"
     match: exactMatch
     requirement: optional
   - ir_path: coverage.universe
     target_path: "study_desc.study_info.universe"
-    match: exactMatch
-    requirement: optional
-  - ir_path: coverage.unit_of_analysis
-    target_path: "study_desc.study_info.analysis_unit"
     match: exactMatch
     requirement: optional
   - ir_path: access_and_rights.license
@@ -92,6 +97,144 @@ mappings:
     target_path: "study_desc.bib_citation"
     match: exactMatch
     requirement: optional
+  - ir_path: access_and_rights.applicable_legislation
+    target_path: null
+    match: unmapped
+    requirement: optional
+    loss_note: "NADA metadata JSON does not have a dedicated EU ELI applicable legislation field."
+  - ir_path: access_and_rights.hvd_categories
+    target_path: null
+    match: unmapped
+    requirement: optional
+    loss_note: "NADA metadata JSON does not have a native EU HVD category field."
+  - ir_path: distributions.files
+    target_path: "data_files[]"
+    match: exactMatch
+    requirement: required
+  - ir_path: distributions.checksums
+    target_path: "metadata_information.checksum"
+    match: narrowMatch
+    requirement: optional
+    loss_note: "NADA microdata schema lacks per-file cryptographic checksums (present on timeseries metadata_information)."
+  - ir_path: distributions.external_resources
+    target_path: "/api/catalog/resources/{idno}"
+    match: exactMatch
+    requirement: optional
+  - ir_path: structure.tables
+    target_path: "data_files[]"
+    match: exactMatch
+    requirement: required
+  - ir_path: structure.relations
+    target_path: "variables[].is_key"
+    match: narrowMatch
+    requirement: optional
+    loss_note: "NADA variable schema marks key variables via is_key without explicit foreign-key target references."
+  - ir_path: structure.variables
+    target_path: "variables[]"
+    match: exactMatch
+    requirement: required
+  - ir_path: structure.variables.name
+    target_path: "variables[].name"
+    match: exactMatch
+    requirement: required
+  - ir_path: structure.variables.label
+    target_path: "variables[].labl"
+    match: exactMatch
+    requirement: recommended
+  - ir_path: structure.variables.description
+    target_path: "variables[].var_txt | variables[].var_notes"
+    match: exactMatch
+    requirement: optional
+  - ir_path: structure.variables.data_type
+    target_path: "variables[].var_format.type | var_format.name | var_dcml"
+    match: closeMatch
+    requirement: optional
+  - ir_path: structure.variables.concept_ref
+    target_path: "variables[].var_concept[].uri | var_concept[].title"
+    match: closeMatch
+    requirement: optional
+  - ir_path: structure.variables.unit
+    target_path: "series_description.measurement_unit"
+    match: narrowMatch
+    requirement: optional
+    loss_note: "Microdata variable-schema.json lacks a dedicated per-variable unit field (present on timeseries series_description)."
+  - ir_path: structure.variables.measurement_level
+    target_path: "variables[].var_intrvl"
+    match: closeMatch
+    requirement: optional
+  - ir_path: structure.variables.weight_var
+    target_path: "variables[].var_wgt | variables[].var_wgt_id"
+    match: exactMatch
+    requirement: optional
+  - ir_path: structure.variables.universe
+    target_path: "variables[].var_universe"
+    match: exactMatch
+    requirement: optional
+  - ir_path: structure.variable_groups
+    target_path: "variable_groups[]"
+    match: exactMatch
+    requirement: optional
+  - ir_path: questions.literal
+    target_path: "variables[].var_qstn_qstnlit"
+    match: exactMatch
+    requirement: optional
+  - ir_path: questions.context
+    target_path: "variables[].var_qstn_preqtxt | var_qstn_postqtxt | var_qstn_ivulnstr"
+    match: exactMatch
+    requirement: optional
+  - ir_path: questions.intent
+    target_path: null
+    match: unmapped
+    requirement: optional
+    loss_note: "NADA variable JSON does not separate question intent from variable notes/description."
+  - ir_path: questions.response_domains
+    target_path: null
+    match: unmapped
+    requirement: optional
+    loss_note: "NADA variable JSON captures categories/ranges inline rather than via reusable response domains."
+  - ir_path: questions.grids
+    target_path: null
+    match: unmapped
+    requirement: optional
+    loss_note: "NADA variable JSON does not model question grids/matrices."
+  - ir_path: questions.flow
+    target_path: "variables[].var_forward | var_backward"
+    match: narrowMatch
+    requirement: optional
+  - ir_path: codelists.categories
+    target_path: "variables[].var_catgry[]"
+    match: exactMatch
+    requirement: optional
+  - ir_path: codelists.missing_flags
+    target_path: "variables[].var_catgry[].is_missing | missing"
+    match: exactMatch
+    requirement: optional
+  - ir_path: codelists.sentinel_domains
+    target_path: "variables[].var_catgry[].is_missing"
+    match: closeMatch
+    requirement: optional
+    loss_note: "NADA flags missing categories inline rather than via a standalone SentinelValueDomain."
+  - ir_path: codelists.frequencies
+    target_path: "variables[].var_catgry[].stats[type='freq'].value"
+    match: exactMatch
+    requirement: optional
+  - ir_path: statistics.summary
+    target_path: "variables[].var_sumstat[]"
+    match: exactMatch
+    requirement: optional
+  - ir_path: statistics.weighted
+    target_path: "variables[].var_sumstat[].wgtd | var_catgry[].stats[].wgtd"
+    match: exactMatch
+    requirement: optional
+  - ir_path: validation_constraints.pattern
+    target_path: null
+    match: unmapped
+    requirement: optional
+    loss_note: "NADA variable JSON lacks regex validation constraints."
+  - ir_path: validation_constraints.bounds
+    target_path: "variables[].var_valrng"
+    match: closeMatch
+    requirement: optional
   - ir_path: methodology.sampling
     target_path: "study_desc.method.data_collection.sampling_procedure"
     match: exactMatch
@@ -104,34 +247,6 @@ mappings:
     target_path: "study_desc.method.data_collection.weight"
     match: exactMatch
     requirement: optional
-  - ir_path: methodology.data_collector
-    target_path: "study_desc.method.data_collection.data_collectors[]"
-    match: exactMatch
-    requirement: optional
-  - ir_path: distributions.files
-    target_path: "data_files[]"
-    match: exactMatch
-    requirement: required
-  - ir_path: distributions.external_resources
-    target_path: "/api/catalog/resources/{idno}"
-    match: exactMatch
-    requirement: optional
-  - ir_path: structure.tables
-    target_path: "data_files[]"
-    match: exactMatch
-    requirement: required
-  - ir_path: structure.variables
-    target_path: "variables[]"
-    match: exactMatch
-    requirement: required
-  - ir_path: codelists.categories
-    target_path: "variables[].var_catgry[]"
-    match: exactMatch
-    requirement: optional
-  - ir_path: statistics.summary
-    target_path: "variables[].var_sumstat[]"
-    match: exactMatch
-    requirement: optional
   - ir_path: provenance.date_created
     target_path: "study_desc.production_statement.prod_date | doc_desc.prod_date | created"
     match: exactMatch
@@ -140,7 +255,37 @@ mappings:
     target_path: "study_desc.version_statement.version_date | changed"
     match: exactMatch
     requirement: optional
-  - ir_path: provenance.date_published
-    target_path: "study_desc.distribution_statement.distribution_date | study_desc.distribution_statement.deposit_date"
-    match: exactMatch
+  - ir_path: provenance.lineage
+    target_path: "provenance | study_desc.method.data_collection.cleaning_operations | variables[].var_derivation"
+    match: narrowMatch
     requirement: optional
+  - ir_path: multilingual.i18n
+    target_path: "study_desc.title_statement.translated_title"
+    match: narrowMatch
+    requirement: optional
+    loss_note: "NADA microdata JSON has limited multilingual fields compared to DDI-Lifecycle or JSON-LD."
+  - ir_path: practices.variable_cascade
+    target_path: null
+    match: unmapped
+    requirement: optional
+    loss_note: "NADA follows DDI-Codebook flat variable structure without Conceptual/Represented/Instance cascade."
+  - ir_path: practices.reusable_codelists
+    target_path: null
+    match: unmapped
+    requirement: optional
+    loss_note: "NADA embeds var_catgry inline per variable rather than referencing shared code lists."
+  - ir_path: practices.reusable_categories
+    target_path: null
+    match: unmapped
+    requirement: optional
+    loss_note: "NADA embeds categories inline per variable."
+  - ir_path: practices.reusable_concepts
+    target_path: null
+    match: unmapped
+    requirement: optional
+    loss_note: "NADA embeds var_concept inline per variable."
+  - ir_path: practices.reusable_questions
+    target_path: null
+    match: unmapped
+    requirement: optional
+    loss_note: "NADA embeds var_qstn_* fields inline per variable."

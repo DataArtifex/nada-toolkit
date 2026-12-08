@@ -808,10 +808,13 @@ class NadaStudy(BaseModel):
         meta = self.build_metadata()
         return codebook_to_markdown(meta, sections=sections)
 
-    def get_native_data(self, include_resources: bool = False) -> dict[str, Any]:
-        """Return NADA-native JSON payload for this study."""
+    def get_native_data(self, include_variables: bool = True, include_resources: bool = False) -> dict[str, Any]:
+        """Return NADA-native JSON payload for this study (full DDI JSON by default, or study envelope)."""
         self._ensure_exists()
-        data = dict(self.study_json)
+        base = self.ddi_json if self.ddi_json is not None else self.study_json
+        data = dict(base)
+        if not include_variables:
+            data.pop("variables", None)
         if include_resources:
             data["resources"] = self.resources
         return data

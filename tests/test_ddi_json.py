@@ -212,6 +212,11 @@ def test_nada_study_json_source_of_truth_without_xml() -> None:
     auto_xml = study.get_ddi_codebook(source="auto")
     assert "<codeBook" in auto_xml
 
+    native_with_vars = study.get_native_data()
+    assert len(native_with_vars["variables"]) == 3
+    native_no_vars = study.get_native_data(include_variables=False)
+    assert "variables" not in native_no_vars
+
 
 def test_nada_study_non_microdata_json() -> None:
     doc_study = _json_only_study(
