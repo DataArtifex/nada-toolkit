@@ -610,8 +610,7 @@ class NadaStudy(BaseModel):
                 max_variables=max_variables,
             )
         )
-        if pretty:
-            return loadxmlstring(xml_str).to_xml_string(pretty=True)
+        # DdiCodebookWriter already indents the output and preserves the requested version/namespace.
         return xml_str
 
     def get_ddi_cdif_graph_with_stats(
