@@ -316,8 +316,12 @@
     - census
     - agriculture
 - name: Ministry of Statistics and Programme Implementation (MOSPI)
-  url: http://microdata.gov.in/nada43
+  url: https://microdata.gov.in/NADA
   country_code: IN
+  custodian:
+    name: Ministry of Statistics and Programme Implementation (MOSPI)
+    url: https://www.mospi.gov.in/
+    ror: 04n6b7815
   geocoverage:
     level: national
     description: India

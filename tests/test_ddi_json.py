@@ -198,16 +198,20 @@ def test_nada_study_json_source_of_truth_without_xml() -> None:
     fair_meta = study.get_fair_metadata()
     assert fair_meta["title"][0]["source"] == "nada_json"
 
-    # get_ddi_codebook: default source="xml" raises if upstream XML absent; source="json" and "auto" synthesize XML
-    with pytest.raises(ValueError, match="DDI-Codebook XML"):
-        study.get_ddi_codebook()
+    # get_ddi_codebook: default source="json" synthesizes DDI 2.6; source="xml" raises if upstream XML absent
     with pytest.raises(ValueError, match="DDI-Codebook XML"):
         study.get_ddi_codebook(source="xml")
 
-    synthesized = study.get_ddi_codebook(source="json")
+    synthesized = study.get_ddi_codebook()
     assert "<codeBook" in synthesized
+    assert 'version="2.6"' in synthesized
+    assert 'xmlns="ddi:codebook:2_6"' in synthesized
     assert "Kenya Household Survey 2025" in synthesized
     assert "hh_size" in synthesized
+
+    synthesized_25 = study.get_ddi_codebook(codebook_version="2.5", pretty=True)
+    assert 'version="2.5"' in synthesized_25
+    assert 'xmlns="ddi:codebook:2_5"' in synthesized_25
 
     auto_xml = study.get_ddi_codebook(source="auto")
     assert "<codeBook" in auto_xml
