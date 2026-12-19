@@ -24,6 +24,7 @@ dependencies = [
   "dartfx-crosswalk @ git+https://github.com/DataArtifex/crosswalk-toolkit.git",
   "dartfx-dcat @ git+https://github.com/DataArtifex/dcat-toolkit.git",
   "dartfx-ddi @ git+https://github.com/DataArtifex/ddi-toolkit.git",
+  "dartfx-utils @ git+https://github.com/DataArtifex/dartfx-utils.git",
   "jinja2>=3.1.5",
   "pydantic>=2.10.0",
   "python-dotenv>=1.0.0",

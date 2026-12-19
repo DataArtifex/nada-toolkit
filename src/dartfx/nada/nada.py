@@ -6,6 +6,7 @@ import json
 import logging
 import os
 import re
+import time
 import urllib.parse
 from pathlib import Path
 from typing import Any, Literal
@@ -14,6 +15,23 @@ import requests
 import requests_cache
 import yaml
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+
+from dartfx.utils.health import (
+    ProbeCheck,
+    ProbeLevel,
+    ServerHealthReport,
+    derive_status_from_checks,
+)
+from dartfx.utils.network import (
+    HealthErrorCategory,
+    TlsStatus,
+    bypass_requests_cache,
+    classify_availability,
+    classify_exception,
+    classify_ssl_error,
+    diagnose_http_response,
+    resolve_aia_intermediate_ca,
+)
 
 from .__about__ import __version__
 
@@ -1351,6 +1369,331 @@ class NadaServer(BaseModel):
         from .study import NadaStudy
 
         return NadaStudy(server=self, idno=idno, numeric_id=numeric_id)
+
+    @staticmethod
+    def _classify_php_eol(php_version: str | None) -> str:
+        if not php_version:
+            return "hidden"
+        parts = str(php_version).split(".")
+        try:
+            major = int(parts[0])
+            minor = int(parts[1]) if len(parts) > 1 else 0
+        except (ValueError, IndexError):
+            return "unknown"
+        if major < 8:
+            return "critical_eol"
+        if major == 8 and minor < 2:
+            return "eol"
+        return "active"
+
+    @staticmethod
+    def _extract_env_headers(resp: requests.Response) -> tuple[str | None, str | None]:
+        headers = getattr(resp, "headers", None) or {}
+        powered_by = headers.get("X-Powered-By") or headers.get("x-powered-by") or ""
+        server_hdr = headers.get("Server") or headers.get("server") or ""
+        php_ver: str | None = None
+        if powered_by:
+            m = re.search(r"PHP/(\d+\.\d+(?:\.\d+)?)", str(powered_by), re.IGNORECASE)
+            if m:
+                php_ver = m.group(1)
+        web_server = str(server_hdr).strip() or None
+        return (php_ver, web_server)
+
+    def check_health(self, level: ProbeLevel = "health", timeout: float = 10.0) -> ServerHealthReport:
+        """Probe this NADA server and return a harmonized :class:`ServerHealthReport`.
+
+        Uses ``bypass_requests_cache()`` so probes always hit the live upstream server.
+        """
+        base_url = self.url.rstrip("/")
+        clean_host = self.installation.clean_hostname or base_url
+        req_headers: dict[str, str] = {"User-Agent": self.user_agent, "Accept": "application/json, text/plain, */*"}
+        if self.api_key:
+            req_headers["X-API-KEY"] = self.api_key
+
+        checks: dict[str, ProbeCheck] = {}
+        extended: dict[str, Any] = {
+            "nada_major_version": None,
+            "php_version": None,
+            "php_eol_status": "hidden",
+            "web_server": None,
+            "total_resources": None,
+            "counts_by_type": {},
+            "aia_repaired": False,
+            "ssl_fallback_used": False,
+        }
+
+        reachable = False
+        tls_valid: bool | None = None
+        tls_status: TlsStatus = "unknown"
+        tls_error: str | None = None
+        requires_auth = False
+        blocking_provider: str | None = None
+        error_category: HealthErrorCategory | None = None
+        error: str | None = None
+        http_status: int | None = None
+        latency_ms: float | None = None
+        software_version: str | None = None
+        dataset_count: int | None = None
+        collection_count: int | None = None
+
+        def _get_with_ssl_fallback(url: str) -> tuple[requests.Response, float]:
+            nonlocal tls_valid, tls_status, tls_error
+            t_start = time.perf_counter()
+            try:
+                resp = requests.get(url, headers=req_headers, timeout=timeout, verify=self.ssl_verify)
+                elapsed = round((time.perf_counter() - t_start) * 1000.0, 2)
+                if tls_valid is None and self.ssl_verify:
+                    tls_valid = True
+                    tls_status = "valid"
+                return resp, elapsed
+            except Exception as exc:
+                _, msg, is_ssl = classify_exception(exc)
+                if is_ssl and self.ssl_verify:
+                    classified = classify_ssl_error(exc)
+                    if classified == "incomplete_chain":
+                        bundle = resolve_aia_intermediate_ca(clean_host, timeout=min(5.0, timeout))
+                        if bundle is not None:
+                            try:
+                                resp = requests.get(url, headers=req_headers, timeout=timeout, verify=str(bundle))
+                                elapsed = round((time.perf_counter() - t_start) * 1000.0, 2)
+                                tls_valid = True
+                                tls_status = "repaired_aia"
+                                tls_error = msg
+                                extended["aia_repaired"] = True
+                                return resp, elapsed
+                            except Exception:
+                                pass
+                    tls_valid = False
+                    tls_status = classified
+                    tls_error = msg
+                    extended["ssl_fallback_used"] = True
+                    resp = requests.get(url, headers=req_headers, timeout=timeout, verify=False)
+                    elapsed = round((time.perf_counter() - t_start) * 1000.0, 2)
+                    return resp, elapsed
+                raise
+
+        def _record_env(resp: requests.Response) -> None:
+            php_v, web_srv = self._extract_env_headers(resp)
+            if php_v and not extended["php_version"]:
+                extended["php_version"] = php_v
+                extended["php_eol_status"] = self._classify_php_eol(php_v)
+            if web_srv and not extended["web_server"]:
+                extended["web_server"] = web_srv
+
+        v5_url = f"{base_url}/index.php/api/catalog/search?ps=1"
+        v4_url = f"{base_url}/index.php/catalog/export/csv?ps=1"
+
+        with bypass_requests_cache():
+            try:
+                resp, latency_ms = _get_with_ssl_fallback(v5_url)
+                http_status = resp.status_code
+                reachable = True
+                _record_env(resp)
+                body = resp.text or ""
+                final_url = str(getattr(resp, "url", v5_url))
+                resp_headers = getattr(resp, "headers", None) or {}
+                diag = diagnose_http_response(clean_host, resp.status_code, resp_headers, body, final_url=final_url)
+
+                if diag is not None:
+                    error_category = diag.error_category
+                    blocking_provider = diag.blocking_provider
+                    error = diag.message
+                    if diag.error_category == "auth_required":
+                        requires_auth = True
+                    checks["catalog_api"] = ProbeCheck(
+                        status="warn" if diag.error_category == "auth_required" else "fail",
+                        endpoint=v5_url,
+                        http_status=resp.status_code,
+                        latency_ms=latency_ms,
+                        message=error,
+                    )
+                elif resp.status_code == 200:
+                    try:
+                        s_data = resp.json()
+                    except Exception:
+                        s_data = None
+
+                    if isinstance(s_data, dict) and (
+                        "result" in s_data or "rows" in s_data or s_data.get("status") == "success"
+                    ):
+                        software_version = "5"
+                        extended["nada_major_version"] = 5
+                        res_dict = s_data.get("result") if isinstance(s_data.get("result"), dict) else {}
+                        raw_total = res_dict.get("total")
+                        if raw_total is not None:
+                            try:
+                                extended["total_resources"] = int(raw_total)
+                                dataset_count = int(raw_total)
+                            except (ValueError, TypeError):
+                                pass
+                        raw_types = res_dict.get("search_counts_by_type")
+                        if isinstance(raw_types, dict):
+                            counts_by_type: dict[str, int] = {}
+                            for k_type, v_type in raw_types.items():
+                                if k_type:
+                                    try:
+                                        counts_by_type[str(k_type).lower()] = int(v_type)
+                                    except (ValueError, TypeError):
+                                        pass
+                            extended["counts_by_type"] = counts_by_type
+                            if "survey" in counts_by_type:
+                                dataset_count = counts_by_type["survey"]
+                        checks["catalog_api"] = ProbeCheck(
+                            status="pass",
+                            endpoint=v5_url,
+                            http_status=200,
+                            latency_ms=latency_ms,
+                            observed_value=extended["total_resources"],
+                            observed_unit="resources" if extended["total_resources"] is not None else None,
+                        )
+                    else:
+                        # Attempt NADA v4 CSV export fallback
+                        try:
+                            v4_resp, v4_lat = _get_with_ssl_fallback(v4_url)
+                            _record_env(v4_resp)
+                            v4_text = (v4_resp.text or "").lstrip("\ufeff")
+                            if v4_resp.status_code == 200 and v4_text.startswith("id,surveyid"):
+                                software_version = "4"
+                                extended["nada_major_version"] = 4
+                                checks["catalog_api"] = ProbeCheck(
+                                    status="pass",
+                                    endpoint=v4_url,
+                                    http_status=200,
+                                    latency_ms=v4_lat,
+                                    message="NADA v4 CSV catalog reachable",
+                                )
+                            else:
+                                error_category = "invalid_response"
+                                error = "Server did not return a valid NADA v5 JSON or v4 CSV response"
+                                checks["catalog_api"] = ProbeCheck(
+                                    status="fail",
+                                    endpoint=v5_url,
+                                    http_status=resp.status_code,
+                                    latency_ms=latency_ms,
+                                    message=error,
+                                )
+                        except Exception:
+                            error_category = "invalid_response"
+                            error = "Server did not return a valid NADA v5 JSON response"
+                            checks["catalog_api"] = ProbeCheck(
+                                status="fail",
+                                endpoint=v5_url,
+                                http_status=resp.status_code,
+                                latency_ms=latency_ms,
+                                message=error,
+                            )
+                else:
+                    error_category = "http_error"
+                    error = f"HTTP {resp.status_code} from NADA catalog API"
+                    checks["catalog_api"] = ProbeCheck(
+                        status="fail",
+                        endpoint=v5_url,
+                        http_status=resp.status_code,
+                        latency_ms=latency_ms,
+                        message=error,
+                    )
+            except Exception as exc:
+                cat, msg, is_ssl = classify_exception(exc)
+                error_category = cat
+                error = msg
+                if is_ssl:
+                    tls_valid = False
+                    tls_error = msg
+                checks["catalog_api"] = ProbeCheck(
+                    status="fail",
+                    endpoint=v5_url,
+                    message=msg,
+                )
+
+            if level == "status" and reachable and error_category is None:
+                coll_url = f"{base_url}/index.php/api/catalog/collections"
+                try:
+                    coll_resp, coll_lat = _get_with_ssl_fallback(coll_url)
+                    _record_env(coll_resp)
+                    if coll_resp.status_code == 200:
+                        coll_data = coll_resp.json()
+                        if isinstance(coll_data, list):
+                            collection_count = len(coll_data)
+                        elif isinstance(coll_data, dict):
+                            if isinstance(coll_data.get("result"), (list, dict)):
+                                collection_count = len(coll_data["result"])
+                            elif isinstance(coll_data.get("collections"), list):
+                                collection_count = len(coll_data["collections"])
+                        checks["collections"] = ProbeCheck(
+                            status="pass",
+                            endpoint=coll_url,
+                            http_status=200,
+                            latency_ms=coll_lat,
+                            observed_value=collection_count,
+                            observed_unit="collections" if collection_count is not None else None,
+                        )
+                    else:
+                        checks["collections"] = ProbeCheck(
+                            status="warn",
+                            endpoint=coll_url,
+                            http_status=coll_resp.status_code,
+                            latency_ms=coll_lat,
+                            message=f"HTTP {coll_resp.status_code}",
+                        )
+                except Exception as exc:
+                    checks["collections"] = ProbeCheck(
+                        status="warn",
+                        endpoint=coll_url,
+                        message=str(exc),
+                    )
+
+        if tls_status == "repaired_aia" and reachable:
+            checks["tls"] = ProbeCheck(
+                status="warn",
+                endpoint=base_url,
+                message="Incomplete TLS chain repaired via AIA intermediate CA",
+            )
+        elif tls_valid is False and reachable:
+            checks["tls"] = ProbeCheck(status="warn", endpoint=base_url, message=tls_error or "TLS verification failed")
+
+        status = derive_status_from_checks(
+            checks,
+            reachable=reachable,
+            requires_auth=requires_auth,
+            tls_valid=tls_valid,
+            tls_status=tls_status,
+        )
+        availability = classify_availability(
+            reachable=reachable,
+            status=status,
+            error_category=error_category,
+            requires_auth=requires_auth,
+        )
+        return ServerHealthReport(
+            server_id=clean_host,
+            host=clean_host,
+            url=base_url,
+            platform="nada",
+            status=status,
+            healthy=status in ("pass", "warn"),
+            availability=availability,
+            level=level,
+            source="live",
+            reachable=reachable,
+            http_status=http_status,
+            latency_ms=latency_ms,
+            tls_valid=tls_valid,
+            tls_status=tls_status,
+            tls_error=tls_error,
+            requires_auth=requires_auth,
+            blocking_provider=blocking_provider,
+            error_category=error_category,
+            error=error,
+            software_version=software_version,
+            dataset_count=dataset_count,
+            collection_count=collection_count,
+            checks=checks,
+            extended=extended,
+        )
+
+    def is_healthy(self, timeout: float = 5.0) -> bool:
+        """Return ``True`` when the NADA catalog endpoint responds with a healthy status."""
+        return self.check_health(level="liveness", timeout=timeout).healthy
 
     # Survey Aliases (preferred terminology)
     get_survey = get_study

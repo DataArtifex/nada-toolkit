@@ -5,9 +5,10 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [0.6.0] - 2026-12-19
 
 ### Added
+- **Harmonized Server Health Probing (`NadaServer.check_health`)**: Added `check_health(level="health", timeout=10.0) -> ServerHealthReport` and `is_healthy()` backed by `dartfx-utils` (`dartfx.utils.health` and `dartfx.utils.network`) with `requests-cache` bypass, AIA intermediate CA repair (keeping `verify=False` fallback only when AIA fails or the TLS error is non-chain-related), WAF/bot/parked-domain diagnostics, and TLS/availability reporting. Added `dartfx-utils` dependency and `tests/test_health.py`.
 - **NADA DDI/Metadata JSON Parser (`ddi_json.py`)**: `extract_nada_json_metadata()`, `is_nada_metadata_json()`, and `codebook_metadata_to_ir()` grounded in `worldbank/metadata-schemas` (microdata + non-microdata schemas).
 - **`nada` Crosswalk Plugin (`crosswalk.py`)**: Registered `NadaCrosswalkReader` (`spec_id = "nada"`) and `data/nada_crosswalk.yaml` via `dartfx.crosswalk.readers` and `dartfx.crosswalk.mappings` entry points.
 - **Synthesized DDI-Codebook Option**: Added `source: Literal["xml", "json", "auto"] = "xml"` to `NadaStudy.get_ddi_codebook()` (default `"xml"` preserves official upstream NADA server XML; `"json"` synthesizes XML from NADA JSON).
