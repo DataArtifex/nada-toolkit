@@ -5,6 +5,12 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.6.1] - 2026-12-19
+
+### Fixed
+- Widened `NadaServer.session` to accept `requests_cache.OriginalSession` so Pydantic validation never fails when `requests-cache` patches/unpatches `requests.Session`.
+- Switched `NadaServer.check_health()` to thread-safe `create_uncached_session()` and added a regression test in `tests/test_health.py`.
+
 ## [0.6.0] - 2026-12-19
 
 ### Added

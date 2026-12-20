@@ -27,6 +27,14 @@ def _mock_response(
     return resp
 
 
+def _mock_session(side_effect: list) -> MagicMock:
+    session = MagicMock()
+    session.get.side_effect = side_effect
+    session.__enter__.return_value = session
+    session.__exit__.return_value = False
+    return session
+
+
 def test_nada_check_health_v5_status_with_env_headers() -> None:
     server = NadaServer("microdata.example.org")
     search_resp = _mock_response(
@@ -36,7 +44,7 @@ def test_nada_check_health_v5_status_with_env_headers() -> None:
     )
     coll_resp = _mock_response(200, json_data={"result": [{"id": 1}, {"id": 2}]})
 
-    with patch("dartfx.nada.nada.requests.get", side_effect=[search_resp, coll_resp]):
+    with patch("dartfx.nada.nada.create_uncached_session", return_value=_mock_session([search_resp, coll_resp])):
         report = server.check_health(level="status")
 
     assert report.platform == "nada"
@@ -56,8 +64,8 @@ def test_nada_check_health_ssl_fallback_warns() -> None:
     ok_resp = _mock_response(200, json_data={"result": {"total": 5}})
 
     with patch(
-        "dartfx.nada.nada.requests.get",
-        side_effect=[requests.exceptions.SSLError("certificate verify failed"), ok_resp],
+        "dartfx.nada.nada.create_uncached_session",
+        return_value=_mock_session([requests.exceptions.SSLError("certificate verify failed"), ok_resp]),
     ):
         report = server.check_health(level="health")
 
@@ -72,7 +80,7 @@ def test_nada_check_health_v4_csv_fallback() -> None:
     v5_html = _mock_response(200, text="<html>Not JSON</html>")
     v4_csv = _mock_response(200, text="id,surveyid,title\n1,S1,Test\n")
 
-    with patch("dartfx.nada.nada.requests.get", side_effect=[v5_html, v4_csv]):
+    with patch("dartfx.nada.nada.create_uncached_session", return_value=_mock_session([v5_html, v4_csv])):
         report = server.check_health(level="health")
 
     assert report.status == "pass"
@@ -88,8 +96,10 @@ def test_nada_check_health_aia_repair(tmp_path) -> None:
 
     with (
         patch(
-            "dartfx.nada.nada.requests.get",
-            side_effect=[requests.exceptions.SSLError("unable to get local issuer certificate"), ok_resp],
+            "dartfx.nada.nada.create_uncached_session",
+            return_value=_mock_session(
+                [requests.exceptions.SSLError("unable to get local issuer certificate"), ok_resp]
+            ),
         ),
         patch("dartfx.nada.nada.resolve_aia_intermediate_ca", return_value=fake_bundle),
     ):
@@ -102,3 +112,17 @@ def test_nada_check_health_aia_repair(tmp_path) -> None:
     assert report.tls_status == "repaired_aia"
     assert report.extended["aia_repaired"] is True
     assert report.extended["ssl_fallback_used"] is False
+
+
+def test_nada_server_accepts_original_session_under_requests_cache() -> None:
+    import requests_cache
+
+    requests_cache.install_cache(backend="memory")
+    try:
+        s1 = NadaServer("microdata.worldbank.org", use_global_cache=True, lookup_installation=False)
+        assert isinstance(s1.session, requests_cache.OriginalSession)
+        with requests_cache.disabled():
+            s2 = NadaServer("microdata.worldbank.org", use_global_cache=True, lookup_installation=False)
+            assert isinstance(s2.session, requests_cache.OriginalSession)
+    finally:
+        requests_cache.uninstall_cache()

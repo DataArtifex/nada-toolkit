@@ -25,10 +25,10 @@ from dartfx.utils.health import (
 from dartfx.utils.network import (
     HealthErrorCategory,
     TlsStatus,
-    bypass_requests_cache,
     classify_availability,
     classify_exception,
     classify_ssl_error,
+    create_uncached_session,
     diagnose_http_response,
     resolve_aia_intermediate_ca,
 )
@@ -991,7 +991,7 @@ class NadaServer(BaseModel):
     api_base_path: str = "index.php/api"
     on_api_error: Literal["raise", "none"] = "raise"
     on_api_success_return: Literal["json", "text", "response"] = "json"
-    session: requests.Session | requests_cache.CachedSession = Field(
+    session: requests_cache.OriginalSession | requests.Session | requests_cache.CachedSession = Field(
         default_factory=lambda: requests_cache.CachedSession(backend="memory", cache_name="nada")
     )
     user_agent: str = Field(
@@ -1006,7 +1006,7 @@ class NadaServer(BaseModel):
         api_key: str | None = None,
         on_api_error: Literal["raise", "none"] = "raise",
         on_api_success_return: Literal["json", "text", "response"] = "json",
-        session: requests.Session | requests_cache.CachedSession | None = None,
+        session: requests_cache.OriginalSession | requests.Session | requests_cache.CachedSession | None = None,
         lookup_installation: bool = True,
         version: int | None = None,
         directory: str | None = None,
@@ -1436,11 +1436,11 @@ class NadaServer(BaseModel):
         dataset_count: int | None = None
         collection_count: int | None = None
 
-        def _get_with_ssl_fallback(url: str) -> tuple[requests.Response, float]:
+        def _get_with_ssl_fallback(http: Any, url: str) -> tuple[requests.Response, float]:
             nonlocal tls_valid, tls_status, tls_error
             t_start = time.perf_counter()
             try:
-                resp = requests.get(url, headers=req_headers, timeout=timeout, verify=self.ssl_verify)
+                resp = http.get(url, headers=req_headers, timeout=timeout, verify=self.ssl_verify)
                 elapsed = round((time.perf_counter() - t_start) * 1000.0, 2)
                 if tls_valid is None and self.ssl_verify:
                     tls_valid = True
@@ -1454,7 +1454,7 @@ class NadaServer(BaseModel):
                         bundle = resolve_aia_intermediate_ca(clean_host, timeout=min(5.0, timeout))
                         if bundle is not None:
                             try:
-                                resp = requests.get(url, headers=req_headers, timeout=timeout, verify=str(bundle))
+                                resp = http.get(url, headers=req_headers, timeout=timeout, verify=str(bundle))
                                 elapsed = round((time.perf_counter() - t_start) * 1000.0, 2)
                                 tls_valid = True
                                 tls_status = "repaired_aia"
@@ -1467,7 +1467,7 @@ class NadaServer(BaseModel):
                     tls_status = classified
                     tls_error = msg
                     extended["ssl_fallback_used"] = True
-                    resp = requests.get(url, headers=req_headers, timeout=timeout, verify=False)
+                    resp = http.get(url, headers=req_headers, timeout=timeout, verify=False)
                     elapsed = round((time.perf_counter() - t_start) * 1000.0, 2)
                     return resp, elapsed
                 raise
@@ -1483,9 +1483,9 @@ class NadaServer(BaseModel):
         v5_url = f"{base_url}/index.php/api/catalog/search?ps=1"
         v4_url = f"{base_url}/index.php/catalog/export/csv?ps=1"
 
-        with bypass_requests_cache():
+        with create_uncached_session() as http:
             try:
-                resp, latency_ms = _get_with_ssl_fallback(v5_url)
+                resp, latency_ms = _get_with_ssl_fallback(http, v5_url)
                 http_status = resp.status_code
                 reachable = True
                 _record_env(resp)
@@ -1549,7 +1549,7 @@ class NadaServer(BaseModel):
                     else:
                         # Attempt NADA v4 CSV export fallback
                         try:
-                            v4_resp, v4_lat = _get_with_ssl_fallback(v4_url)
+                            v4_resp, v4_lat = _get_with_ssl_fallback(http, v4_url)
                             _record_env(v4_resp)
                             v4_text = (v4_resp.text or "").lstrip("\ufeff")
                             if v4_resp.status_code == 200 and v4_text.startswith("id,surveyid"):
@@ -1608,7 +1608,7 @@ class NadaServer(BaseModel):
             if level == "status" and reachable and error_category is None:
                 coll_url = f"{base_url}/index.php/api/catalog/collections"
                 try:
-                    coll_resp, coll_lat = _get_with_ssl_fallback(coll_url)
+                    coll_resp, coll_lat = _get_with_ssl_fallback(http, coll_url)
                     _record_env(coll_resp)
                     if coll_resp.status_code == 200:
                         coll_data = coll_resp.json()
